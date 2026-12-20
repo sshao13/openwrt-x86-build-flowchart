@@ -1,0 +1,125 @@
+# OpenWrt 24.10 公共软件包：一行一个；"-包名" 表示从默认包中移除。
+# 24.10 目前与 25.12 清单一致；两个系列若出现差异在此单独调整。
+# 新增前先确认包名存在：
+# https://downloads.openwrt.org/releases/<版本>/packages/x86_64/luci/index.json
+
+# --- DNS / Web 替换 ---
+-dnsmasq
+dnsmasq-full
+-uhttpd
+luci-nginx
+nginx-ssl
+luci-compat
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-package-manager-zh-cn
+luci-app-package-manager
+luci-app-attendedsysupgrade
+luci-i18n-attendedsysupgrade-zh-cn
+
+# --- 网络基础 ---
+ip-full
+curl
+ca-certificates
+openssh-sftp-server
+kmod-nft-offload
+kmod-tun
+kmod-inet-diag
+kmod-nft-tproxy
+kmod-nft-socket
+
+# --- 常用服务 ---
+luci-app-ttyd
+luci-i18n-ttyd-zh-cn
+luci-app-sqm
+luci-i18n-sqm-zh-cn
+sqm-scripts
+kmod-sched-cake
+tc-full
+luci-app-ddns
+luci-i18n-ddns-zh-cn
+ddns-scripts
+ddns-scripts-services
+ddns-scripts-cloudflare
+ddns-scripts-dnspod
+luci-app-upnp
+luci-i18n-upnp-zh-cn
+miniupnpd-nftables
+luci-app-wol
+luci-i18n-wol-zh-cn
+luci-app-watchcat
+luci-i18n-watchcat-zh-cn
+luci-app-samba4
+luci-i18n-samba4-zh-cn
+luci-app-nlbwmon
+luci-i18n-nlbwmon-zh-cn
+nlbwmon
+luci-app-frpc
+luci-i18n-frpc-zh-cn
+frpc
+luci-app-commands
+luci-i18n-commands-zh-cn
+luci-app-irqbalance
+luci-i18n-irqbalance-zh-cn
+irqbalance
+luci-app-natmap
+luci-i18n-natmap-zh-cn
+natmap
+
+# --- VPN 与拨号 ---
+luci-proto-wireguard
+kmod-wireguard
+wireguard-tools
+luci-app-openvpn
+luci-i18n-openvpn-zh-cn
+openvpn-openssl
+luci-proto-ppp
+ppp
+ppp-mod-pppoe
+kmod-pppoe
+
+# --- 容器（可选：不需要可整组删掉） ---
+luci-app-dockerman
+luci-i18n-dockerman-zh-cn
+docker
+dockerd
+containerd
+runc
+tini
+
+# --- 系统与存储 ---
+bash
+nano
+htop
+iperf3
+ethtool
+pciutils
+usbutils
+lscpu
+dmidecode
+lsblk
+e2fsprogs
+dosfstools
+f2fs-tools
+ntfs-3g
+smartmontools
+zram-swap
+
+# --- USB 与串口 ---
+kmod-usb-storage
+kmod-usb3
+kmod-usb-net-rtl8152
+r8152-firmware
+kmod-usb-net-cdc-ether
+kmod-usb-net-rndis
+kmod-usb-net-cdc-ncm
+kmod-usb-net-asix
+kmod-usb-net-asix-ax88179
+kmod-usb-serial-option
+kmod-usb-acm
+
+# --- 性能与虚拟网络 ---
+kmod-bonding
+kmod-veth
+kmod-macvlan
+kmod-ifb
