@@ -1,109 +1,72 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/assert-runtime-btf.sh <OpenWrt 源码根目录>
-#
-# 编译完成后在 QEMU 里启动刚编出的 bzImage（配一个迷你 initramfs），
-# 真正运行内核并读取 /sys/kernel/btf/vmlinux —— 这是 DaeStudio 等工具认的路径。
-# 通过标准（缺一不可）：
-#   1. 文件存在且非空；
-#   2. 前两字节为 BTF 魔数 0xEB9F（小端字节 9f eb）；
-#   3. 串口输出 X86WRT_RUNTIME_BTF_OK。
-# 仅静态检查 .BTF 段不能证明运行期有 /sys/kernel/btf/vmlinux，所以必须有这一步。
 set -euo pipefail
 
-src="${1:?用法: assert-runtime-btf.sh <OpenWrt 源码根目录>}"
-[[ -d "${src}" ]] || { echo "::error::目录不存在: ${src}"; exit 1; }
+SRC="${1:?用法: assert-runtime-btf.sh <openwrt_src_dir>}"
+BZIMAGE="${SRC}/build_dir/target-x86_64_musl/linux-x86_64/linux-6.12.122/arch/x86/boot/bzImage"
+[[ -f "${BZIMAGE}" ]] || BZIMAGE="$(find "${SRC}/build_dir" -path '*/linux-*/arch/x86/boot/bzImage' | head -n 1 || true)"
+[[ -n "${BZIMAGE}" && -f "${BZIMAGE}" ]] || { echo "::error::未找到 bzImage"; exit 1; }
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
 
-die() { echo "::error::$*" >&2; exit 1; }
-log() { printf '==> %s\n' "$*"; }
+INITRAMFS="${WORK}/initramfs.cpio.gz"
+SERIAL_LOG="${WORK}/serial.log"
 
-command -v qemu-system-x86_64 >/dev/null 2>&1 ||
-  die "缺少 qemu-system-x86_64（Ubuntu: sudo apt-get install -y qemu-system-x86）"
-command -v gcc >/dev/null 2>&1 || die "缺少 gcc（用于编译静态 init 探针）"
+# 生成最小 initramfs：挂载 proc/sysfs，实测 /sys/kernel/btf/vmlinux 后关机
+cat >"${WORK}/init" <<'EOF'
+#!/bin/sh
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
 
-bz="$(find "${src}/build_dir" -type f -path '*/arch/x86/boot/bzImage' 2>/dev/null | head -1 || true)"
-[[ -n "${bz}" ]] || die "未找到 arch/x86/boot/bzImage"
-log "待测内核（与镜像内相同）：${bz}"
-
-tmp="$(mktemp -d)"
-trap 'rm -rf -- "${tmp}" 2>/dev/null || true' EXIT
-
-# 1. 静态编译 init 探针
-gcc -static -O2 -Wall -Wextra -o "${tmp}/init" "${REPO}/scripts/btf-init.c" ||
-  die "静态编译 btf-init.c 失败（需要 libc 静态库，如 libc6-dev）"
-
-# 2. 生成 newc cpio initramfs：/init + /dev/console + /dev/null + /sys 挂载点
-#    （不依赖 devtmpfs：cpio 里直接放字符设备节点，内核才能在启动 init 前打开 /dev/console）
-python3 - "${tmp}/initrd.cpio" "${tmp}/init" <<'PY'
-import stat
-import sys
-import time
-
-out_path, init_path = sys.argv[1], sys.argv[2]
-now = int(time.time())
-entries = [
-    ("dev", stat.S_IFDIR | 0o755, b"", 0, 0, 2),
-    ("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1, 1),
-    ("dev/null", stat.S_IFCHR | 0o666, b"", 1, 3, 1),
-    ("sys", stat.S_IFDIR | 0o755, b"", 0, 0, 2),
-    ("init", stat.S_IFREG | 0o755, open(init_path, "rb").read(), 0, 0, 1),
-]
-
-buf = bytearray()
-
-def pad4():
-    while len(buf) % 4:
-        buf.append(0)
-
-def add(name, mode, data, rmaj, rmin, nlink, ino):
-    namez = name.encode() + b"\0"
-    hdr = "070701" + "".join(
-        f"{v:08x}"
-        for v in (
-            ino, mode, 0, 0, nlink, now, len(data), 0, 0, rmaj, rmin,
-            len(namez), 0,
-        )
-    )
-    buf.extend(hdr.encode("ascii"))
-    buf.extend(namez)
-    pad4()
-    buf.extend(data)
-    pad4()
-
-for ino, (name, mode, data, rmaj, rmin, nlink) in enumerate(entries, 1):
-    add(name, mode, data, rmaj, rmin, nlink, ino)
-
-add("TRAILER!!!", 0, b"", 0, 0, 1, 0)
-while len(buf) % 512:
-    buf.append(0)
-with open(out_path, "wb") as f:
-    f.write(buf)
-PY
-log "initramfs 已生成"
-
-# 3. QEMU 启动：优先 KVM，不可用时自动回退 TCG 纯软件模拟
-serial="${tmp}/serial.log"
-set +e
-timeout 240 qemu-system-x86_64 \
-  -machine q35,accel=kvm:tcg \
-  -cpu qemu64 -m 512M -smp 2 \
-  -nographic -no-reboot \
-  -kernel "${bz}" -initrd "${tmp}/initrd.cpio" \
-  -append "console=ttyS0 rdinit=/init panic=-1 loglevel=6" \
-  >"${serial}" 2>&1
-rc=$?
-set -e
-
-if grep -q '^X86WRT_RUNTIME_BTF_OK$' "${serial}"; then
-  info="$(grep '^X86WRT_RUNTIME_BTF size=' "${serial}" | tail -1 || true)"
-  log "运行期输出: ${info}"
-  log "运行期校验通过：bzImage 启动后 /sys/kernel/btf/vmlinux 存在且为合法 BTF（qemu rc=${rc}）"
-  exit 0
+BTF="/sys/kernel/btf/vmlinux"
+if [ -r "$BTF" ]; then
+  size=$(wc -c < "$BTF" 2>/dev/null || echo 0)
+  magic=$(dd if="$BTF" bs=1 count=2 2>/dev/null | od -tx1 -An | tr -d ' \n')
+  echo "X86WRT_RUNTIME_BTF size=${size} magic=${magic} read=2"
+  if [ "$size" -gt 0 ] && [ "$magic" = "9feb" ]; then
+    echo "X86WRT_RUNTIME_BTF_OK"
+  fi
+else
+  echo "X86WRT_RUNTIME_BTF_MISSING"
 fi
 
-echo "::error::QEMU 启动产物内核后未得到 /sys/kernel/btf/vmlinux（qemu rc=${rc}）" >&2
-grep -E 'X86WRT_RUNTIME_BTF|Kernel panic|No working init|Unable to open an initial console|VFS:' "${serial}" | tail -15 >&2 || true
-echo "----- 串口日志末尾 -----" >&2
-tail -40 "${serial}" >&2 || true
-exit 1
+echo "reboot: Power down"
+poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger
+EOF
+chmod +x "${WORK}/init"
+(cd "${WORK}" && printf 'init\n' | cpio -o -H newc --quiet | gzip -1 >"${INITRAMFS}")
+
+QEMU_ACCEL=(-accel tcg)
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  QEMU_ACCEL=(-enable-kvm)
+fi
+
+set +e
+timeout -k 5 60 qemu-system-x86_64 \
+  "${QEMU_ACCEL[@]}" \
+  -m 512 \
+  -nographic \
+  -no-reboot \
+  -kernel "${BZIMAGE}" \
+  -initrd "${INITRAMFS}" \
+  -append "console=ttyS0 rdinit=/init panic=-1 loglevel=4" \
+  >"${SERIAL_LOG}" 2>&1
+QEMU_RC=$?
+set -e
+
+# 清洗 \r 与 ANSI 转义序列，避免行尾回车导致匹配失败
+CLEAN_LOG="${WORK}/serial.clean.log"
+LC_ALL=C tr -d '\r' <"${SERIAL_LOG}" | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' >"${CLEAN_LOG}"
+
+OK_LINE="$(grep -E '^X86WRT_RUNTIME_BTF_OK$' "${CLEAN_LOG}" | tail -n 1 || true)"
+META_LINE="$(grep -E '^X86WRT_RUNTIME_BTF ' "${CLEAN_LOG}" | tail -n 1 || true)"
+
+if [[ -z "${OK_LINE}" ]]; then
+  echo "::error::QEMU 启动产物内核后未得到 /sys/kernel/btf/vmlinux（qemu rc=${QEMU_RC}）"
+  [[ -n "${META_LINE}" ]] && echo "${META_LINE}"
+  echo "----- 串口日志末尾 -----"
+  tail -n 60 "${CLEAN_LOG}" || true
+  exit 1
+fi
+
+echo "运行期 BTF 校验通过（qemu rc=${QEMU_RC}）: ${META_LINE:-${OK_LINE}}"
