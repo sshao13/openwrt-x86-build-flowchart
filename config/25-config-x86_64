@@ -1,0 +1,30 @@
+# OpenWrt 25.12 x86-64 架构专属：网卡 / 显卡驱动、CPU 微码、队列算法
+
+# --- Intel 网卡 ---
+kmod-e1000e
+kmod-igb
+kmod-igc
+kmod-ixgbe
+kmod-ixgbevf
+kmod-i40e
+kmod-iavf
+
+# --- Realtek 网卡 ---
+kmod-r8169
+kmod-r8125
+
+# --- Mellanox 网卡 ---
+kmod-mlx4-core
+kmod-mlx5-core
+
+# --- 虚拟化 ---
+kmod-vmxnet3
+
+# --- 显卡与 CPU 微码 ---
+kmod-drm-i915
+i915-firmware-dmc
+intel-microcode
+amd64-microcode
+
+# --- 拥塞控制 ---
+kmod-tcp-bbr
