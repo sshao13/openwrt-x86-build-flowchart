@@ -43,6 +43,15 @@ if ! grep -q '^CONFIG_DWARVES=y$' "${cfg}"; then
   fail=1
 fi
 
+# --- dae / DaeStudio 运行依赖：TUN 与 eBPF 包必须选中 ---
+# kmod-tun 会把内核 CONFIG_TUN 编成模块，生成 /dev/net/tun；缺它 dae 无法建 tun 设备
+need '^CONFIG_PACKAGE_kmod-tun=y$' 'CONFIG_PACKAGE_kmod-tun=y（dae 的 /dev/net/tun 依赖）'
+for p in kmod-nft-tproxy kmod-nft-socket kmod-inet-diag; do
+  need "^CONFIG_PACKAGE_${p}=y$" "CONFIG_PACKAGE_${p}=y（dae 透明代理 / eBPF 依赖）"
+done
+# BBRv3：Linux 6.x 的 tcp_bbr 即 BBRv3，无独立 bbr3 包；确认已选中（模块自带 bbr sysctl）
+need '^CONFIG_PACKAGE_kmod-tcp-bbr=y$' 'CONFIG_PACKAGE_kmod-tcp-bbr=y（BBRv3 拥塞控制）'
+
 # --- 软件包 ---
 missing=()
 excluded_present=()
