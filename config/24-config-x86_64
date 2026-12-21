@@ -27,4 +27,6 @@ intel-microcode
 amd64-microcode
 
 # --- 拥塞控制 ---
+# kmod-tcp-bbr: Linux 6.6 的 tcp_bbr 即 BBRv3（主线从 5.19 起已是 v3，无独立 bbr3 包）
+# 模块自带 /etc/sysctl.d/12-tcp-bbr.conf 设置 net.ipv4.tcp_congestion_control=bbr
 kmod-tcp-bbr
