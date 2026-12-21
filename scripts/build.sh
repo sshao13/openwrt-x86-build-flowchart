@@ -55,22 +55,99 @@ log "更新并安装 feeds（约 1–3 分钟）"
 log "写入 files/ 覆盖层与 root 密码脚本"
 rm -rf "${SRC}/files"
 mkdir -p "${SRC}/files"
-cp -R "${REPO}/files/." "${SRC}/files/"
-chmod +x "${SRC}"/files/etc/uci-defaults/* 2>/dev/null || true
+# 复制仓库里的 files/（若有）。注意：即使仓库里把 "uci-defaults" 误建成普通文件，
+# 下面也会自动纠正，并且两个 uci-defaults 脚本由本脚本内嵌生成，不依赖仓库结构。
+if [[ -d "${REPO}/files" ]]; then
+  cp -R "${REPO}/files/." "${SRC}/files/" 2>/dev/null || true
+fi
+
+# 加固：files/etc 与 files/etc/uci-defaults 必须是目录。
+# GitHub 网页新建文件时把带斜杠的路径填进文件名栏，容易生成同名普通文件，
+# 导致下一步写入 89-rootpw 报 "Not a directory"（ENOTDIR）。这里自动纠正。
+for d in "${SRC}/files/etc" "${SRC}/files/etc/uci-defaults"; do
+  if [[ -e "${d}" && ! -d "${d}" ]]; then
+    echo "::warning::检测到 ${d} 是普通文件而非目录，已自动删除并按目录重建" >&2
+    rm -f "${d}"
+  fi
+  mkdir -p "${d}"
+done
+UCI_DIR="${SRC}/files/etc/uci-defaults"
+
+# 内嵌生成两个首次启动脚本：不依赖仓库 files/ 的目录结构，保证 DaeStudio 依赖齐全。
+cat >"${UCI_DIR}/98-ebpf-bpf" <<'EOF98'
+#!/bin/sh
+# 首次启动执行一次：为 dae / DaeStudio 准备 eBPF 与 TUN 运行期环境。
+# 系统体检（DaeStudio System Doctor）会检查这些项，缺一不可。
+
+# 1) bpffs：dae 把 eBPF map/pin 挂到 /sys/fs/bpf
+mkdir -p /sys/fs/bpf
+grep -q ' /sys/fs/bpf ' /proc/mounts 2>/dev/null || mount -t bpf bpf /sys/fs/bpf 2>/dev/null || true
+
+# 开机自动挂载 bpffs（写入 fstab，重启后仍生效）
+if [ -f /etc/config/fstab ]; then
+  if ! uci -q get fstab.@mount[0].target >/dev/null 2>&1; then
+    uci -q add fstab mount
+    uci -q set fstab.@mount[-1].target='/sys/fs/bpf'
+    uci -q set fstab.@mount[-1].device='bpf'
+    uci -q set fstab.@mount[-1].fstype='bpf'
+    uci -q set fstab.@mount[-1].enabled='1'
+    uci -q commit fstab
+  fi
+fi
+
+# 2) TUN：确保 tun 模块加载，/dev/net/tun 就绪（dae 的 tun 模式必需）
+mkdir -p /dev/net
+[ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200 2>/dev/null || true
+grep -q '^tun ' /etc/modules.d/* 2>/dev/null || echo tun >/etc/modules.d/30-tun
+
+exit 0
+EOF98
+
+cat >"${UCI_DIR}/99-defaults" <<'EOF99'
+#!/bin/sh
+# 首次启动执行一次（/etc/uci-defaults），执行成功后系统会自动删除本文件
+
+uci -q batch <<'EOT'
+set system.@system[0].hostname='OpenWrt-X86'
+set system.@system[0].timezone='CST-8'
+set system.@system[0].zonename='Asia/Shanghai'
+set network.lan.ipaddr='10.0.0.1'
+set network.lan.netmask='255.255.255.0'
+commit system
+commit network
+EOT
+
+# 启用 nginx 作为 LuCI 的 Web 服务（luci-nginx + nginx-ssl）
+uci -q set nginx.global.uci_enable='true'
+uci -q del nginx._lan
+uci -q del nginx._redirect2ssl
+uci -q add nginx server
+uci -q rename nginx.@server[0]='_lan'
+uci -q set nginx._lan.server_name='_lan'
+uci -q add_list nginx._lan.listen='80 default_server'
+uci -q add_list nginx._lan.listen='[::]:80 default_server'
+uci -q add_list nginx._lan.include='conf.d/*.locations'
+uci -q set nginx._lan.access_log='off; # logd openwrt'
+uci -q commit nginx
+
+service nginx restart >/dev/null 2>&1 || true
+exit 0
+EOF99
 
 if [[ -n "${ROOT_PASSWORD}" ]]; then
   command -v openssl >/dev/null 2>&1 || die "设置 ROOT_PASSWORD 需要 openssl"
   ROOT_HASH="$(openssl passwd -6 "${ROOT_PASSWORD}")"
-  cat >"${SRC}/files/etc/uci-defaults/89-rootpw" <<EOF
+  cat >"${UCI_DIR}/89-rootpw" <<EOF
 #!/bin/sh
 # 由 build.sh 生成: 只写入 SHA-512 crypt 哈希，镜像中没有明文密码
 awk -F: 'BEGIN{OFS=":"} \$1=="root"{\$2="${ROOT_HASH}"} {print}' /etc/shadow > /etc/shadow.new && mv /etc/shadow.new /etc/shadow && chmod 600 /etc/shadow
 exit 0
 EOF
-  chmod +x "${SRC}/files/etc/uci-defaults/89-rootpw"
   unset ROOT_HASH
   log "已生成 root 密码脚本（仅哈希）"
 fi
+
+chmod +x "${UCI_DIR}"/* 2>/dev/null || true
 
 # ---------- 4. 生成 .config 并 defconfig ----------
 log "渲染 .config 种子（x86/64 generic · rootfs 1024 MB · CONFIG_KERNEL_DEBUG_INFO_BTF=y）"
