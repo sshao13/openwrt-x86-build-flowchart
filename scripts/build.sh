@@ -30,6 +30,9 @@ die() {
 cd "${REPO}"
 mkdir -p "${WORK}"
 
+# 版本标记：用于确认 runner 上实际跑的是哪一版 build.sh（排查"改了没生效"时最有用）
+log "build.sh 版本: 2026-12-21-r4 · 含 LuCI 语言开关自愈 + 语言包校验内联"
+
 # ---------- 1. 包清单 ----------
 PKG_FILE="${WORK}/packages.txt"
 bash scripts/packages-for.sh "${SERIES}" >"${PKG_FILE}"
@@ -153,11 +156,101 @@ chmod +x "${UCI_DIR}"/* 2>/dev/null || true
 log "渲染 .config 种子（x86/64 generic · rootfs 1024 MB · CONFIG_KERNEL_DEBUG_INFO_BTF=y）"
 python3 "${REPO}/scripts/render-config.py" "${PKG_FILE}" >"${SRC}/.config"
 
+# 【语言包自愈 · 兜底加固】
+# 25.12 的 luci-i18n-*-zh-cn 是 HIDDEN:=1 隐藏包，DEFAULT:=LUCI_LANG_zh_Hans||(ALL&&m)，
+# 只能靠全局开关 CONFIG_LUCI_LANG_zh_Hans=y 选中；逐包写 CONFIG_PACKAGE_... 会被 defconfig 丢弃。
+# 这里不依赖 render-config.py 的版本：只要清单里有 zh-cn / zh-tw 语言包，就直接在种子里
+# 注入语言开关（幂等）。这样即便仓库里还是旧版 render-config.py/assert-config.sh，也能构建成功：
+#  - 开关生效 → defconfig 会自动写出 CONFIG_PACKAGE_luci-i18n-*-zh-cn=y；
+#  - 旧版 assert-config.sh 逐包 grep CONFIG_PACKAGE_... 也能通过。
+ensure_lang_switch() {
+  local sym="$1" hit=0
+  if grep -q "^${sym}=y$" "${SRC}/.config"; then hit=1; fi
+  if [[ "${hit}" -eq 0 ]]; then
+    printf '\n# build.sh 兜底注入：25.12 隐藏语言包必须由全局语言开关选中\n%s=y\n' "${sym}" >>"${SRC}/.config"
+    echo "::warning::build.sh 已兜底注入 ${sym}=y（清单含对应语言包，但种子缺少该开关）" >&2
+  fi
+}
+if grep -qE '^luci-i18n-.+-zh-cn$' "${PKG_FILE}"; then ensure_lang_switch CONFIG_LUCI_LANG_zh_Hans; fi
+if grep -qE '^luci-i18n-.+-zh-tw$' "${PKG_FILE}"; then ensure_lang_switch CONFIG_LUCI_LANG_zh_Hant; fi
+
 log "make defconfig"
 make defconfig
 
+# 【配置校验 · 内联】不调用仓库里的 assert-config.sh，避免仓库脚本版本不一致导致误报。
+# 目标 / BTF / 关键 kmod / 清单包全部在此校验；i18n 语言包按"语言开关 或 逐包行"任一满足即通过。
 log "校验 defconfig 结果（目标 / BTF / 包是否全部保留）"
-bash "${REPO}/scripts/assert-config.sh" "${PKG_FILE}"
+CFG="${SRC}/.config"
+assert_fail=0
+need_cfg() { # need_cfg <正则> <说明>
+  if ! grep -qE "$1" "${CFG}"; then
+    echo "::error::.config 不满足: $2" >&2
+    assert_fail=1
+  fi
+}
+need_cfg '^CONFIG_TARGET_x86=y$' 'CONFIG_TARGET_x86=y'
+need_cfg '^CONFIG_TARGET_x86_64=y$' 'CONFIG_TARGET_x86_64=y'
+if ! grep -qE '^CONFIG_TARGET_x86_64_(DEVICE_generic|Generic)=y$|^CONFIG_TARGET_DEVICE_x86_64_DEVICE_generic=y$' "${CFG}"; then
+  echo "::error::未选中 x86/64 generic profile" >&2
+  assert_fail=1
+fi
+need_cfg '^CONFIG_TARGET_ROOTFS_PARTSIZE=1024$' 'CONFIG_TARGET_ROOTFS_PARTSIZE=1024'
+need_cfg '^CONFIG_KERNEL_DEBUG_INFO=y$' 'CONFIG_KERNEL_DEBUG_INFO=y'
+if grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y$' "${CFG}"; then
+  echo "::error::CONFIG_KERNEL_DEBUG_INFO_REDUCED=y 会禁用 BTF，必须为 n" >&2
+  assert_fail=1
+fi
+need_cfg '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y（内核 BTF）'
+need_cfg '^CONFIG_DWARVES=y$' 'CONFIG_DWARVES=y（host pahole，BTF 生成必需）'
+need_cfg '^CONFIG_PACKAGE_kmod-tun=y$' 'CONFIG_PACKAGE_kmod-tun=y（/dev/net/tun）'
+for kp in kmod-nft-tproxy kmod-nft-socket kmod-inet-diag kmod-tcp-bbr; do
+  need_cfg "^CONFIG_PACKAGE_${kp}=y$" "CONFIG_PACKAGE_${kp}=y（dae / BBRv3 依赖）"
+done
+
+# 语言开关是否生效（有 zh-cn / zh-tw 清单时）
+have_zh_hans=0; have_zh_hant=0
+if grep -q '^CONFIG_LUCI_LANG_zh_Hans=y$' "${CFG}"; then have_zh_hans=1; fi
+if grep -q '^CONFIG_LUCI_LANG_zh_Hant=y$' "${CFG}"; then have_zh_hant=1; fi
+
+missing_pkgs=()
+excluded_present=()
+total_pkgs=0
+while IFS= read -r pkg; do
+  [[ -z "${pkg}" || "${pkg}" == \#* ]] && continue
+  if [[ "${pkg}" == -* ]]; then
+    name="${pkg#-}"
+    if grep -q "^CONFIG_PACKAGE_${name}=y$" "${CFG}"; then excluded_present+=("${name}"); fi
+    continue
+  fi
+  total_pkgs=$((total_pkgs + 1))
+  # i18n 语言包：语言开关已开 或 逐包行存在，任一满足即视为选中
+  if [[ "${pkg}" =~ ^luci-i18n-.+-zh-cn$ ]]; then
+    if [[ "${have_zh_hans}" -eq 1 ]] || grep -q "^CONFIG_PACKAGE_${pkg}=y$" "${CFG}"; then continue; fi
+    missing_pkgs+=("${pkg}")
+    continue
+  fi
+  if [[ "${pkg}" =~ ^luci-i18n-.+-zh-tw$ ]]; then
+    if [[ "${have_zh_hant}" -eq 1 ]] || grep -q "^CONFIG_PACKAGE_${pkg}=y$" "${CFG}"; then continue; fi
+    missing_pkgs+=("${pkg}")
+    continue
+  fi
+  grep -q "^CONFIG_PACKAGE_${pkg}=y$" "${CFG}" || missing_pkgs+=("${pkg}")
+done <"${PKG_FILE}"
+
+if ((${#missing_pkgs[@]} > 0)); then
+  echo "::error::以下包在 make defconfig 后未选中（不存在于当前版本，或依赖不满足）：" >&2
+  printf '  - %s\n' "${missing_pkgs[@]}" >&2
+  assert_fail=1
+fi
+if ((${#excluded_present[@]} > 0)); then
+  echo "::error::以下排除项仍被选中：" >&2
+  printf '  - %s\n' "${excluded_present[@]}" >&2
+  assert_fail=1
+fi
+if ((assert_fail != 0)); then
+  die ".config 校验失败；请根据上面提示修改 config/ 清单后重试"
+fi
+echo "配置校验通过：x86/64 generic · CONFIG_KERNEL_DEBUG_INFO_BTF=y · 语言开关 zh_Hans=${have_zh_hans} · 应装 ${total_pkgs} 个包全部选中"
 
 # ---------- 5. 下载源码包并编译 ----------
 log "make download（约 3–8 分钟）"
