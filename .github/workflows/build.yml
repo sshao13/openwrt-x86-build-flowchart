@@ -54,6 +54,10 @@ jobs:
         run: |
           set -euo pipefail
           version="$(bash scripts/detect-version.sh "${SERIES}")"
+          [[ "${version}" == "${SERIES}."* ]] || {
+            echo "::error::探测到的版本 '${version}' 与系列 ${SERIES} 不匹配" >&2
+            exit 1
+          }
           echo "version=${version}" >>"$GITHUB_OUTPUT"
           echo "Latest OpenWrt ${SERIES}.x: ${version}"
 
