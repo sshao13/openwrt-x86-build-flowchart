@@ -129,6 +129,11 @@ timeout 180 qemu-system-x86_64 \
 rc=$?
 set -e
 
+# QEMU 串口控制台输出为 CRLF（内核 tty 的 ONLCR 把 \n 写成 \r\n），
+# 先统一去掉 \r 再匹配，否则 '^X86WRT_RUNTIME_BTF_OK$' 会因行尾 \r 匹配失败而误报“未通过”。
+tr -d '\r' <"${serial}" >"${serial}.lf"
+serial="${serial}.lf"
+
 if grep -q '^X86WRT_RUNTIME_BTF_OK$' "${serial}"; then
   info="$(grep '^X86WRT_RUNTIME_BTF size=' "${serial}" | tail -1 || true)"
   log "运行期输出: ${info}"
