@@ -21,11 +21,18 @@ ip-full
 curl
 ca-certificates
 openssh-sftp-server
-kmod-nft-offload
+
+# --- dae / DaeStudio 运行依赖（eBPF + TUN + bpffs，务必保留）---
+# kmod-tun: 内核 CONFIG_TUN=m，提供 /dev/net/tun（dae 的 tun 模式必需）
+# kmod-nft-tproxy / kmod-nft-socket: tproxy 透明代理与 socket 匹配
+# kmod-inet-diag: eBPF _sock_ops / 连接跟踪诊断所需
+# bpftool-full: 现场排查 BTF / bpffs（daestudio 系统体检等价命令）
 kmod-tun
 kmod-inet-diag
 kmod-nft-tproxy
 kmod-nft-socket
+kmod-nft-offload
+bpftool-full
 
 # --- 常用服务 ---
 luci-app-ttyd
