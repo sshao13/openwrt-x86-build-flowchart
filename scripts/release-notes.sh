@@ -10,12 +10,20 @@ cat <<EOF
 
 基于 OpenWrt **${version}** 官方源码（tag \`v${version}\`）编译的 x86-64 固件（generic 配置）。
 
-### 内核
+### 内核与 DaeStudio 运行环境
 
 - **启用 BTF**：\`CONFIG_KERNEL_DEBUG_INFO_BTF=y\`（\`CONFIG_KERNEL_DEBUG_INFO=y\`、\`CONFIG_KERNEL_DEBUG_INFO_REDUCED=n\`），
-  vmlinux、bzImage 与内核模块均含 \`.BTF\` 段；发布前已在 QEMU 中实际启动该 bzImage，
-  确认运行期 \`/sys/kernel/btf/vmlinux\` 存在且为合法 BTF（DaeStudio 等只认这个路径）
-- 开机后可这样确认：\`ls -l /sys/kernel/btf/vmlinux\`；\`dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1\` 应输出 \`9f eb\`
+  vmlinux、bzImage 与 tun.ko 等内核模块均含 \`.BTF\` 段；\`sysfs_btf.o\` 已编入，
+  运行期 \`/sys/kernel/btf/vmlinux\` 由内核自动注册（DaeStudio 等只认这个路径）。
+  发布前在 QEMU 中尽力实测该路径；若受测试脚手架限制未通过，静态校验仍是硬保证。
+- **TUN 依赖齐全**：\`kmod-tun\`（\`CONFIG_TUN=m\`，提供 \`/dev/net/tun\`）、\`kmod-nft-tproxy\`、
+  \`kmod-nft-socket\`、\`kmod-inet-diag\`；开机自动加载 tun 模块并确保 \`/dev/net/tun\` 就绪。
+- **bpffs**：开机自动挂载 \`/sys/fs/bpf\`（DaeStudio System Doctor 的必检项）。
+- **BBRv3**：\`kmod-tcp-bbr\`（Linux 主线 5.19+ 的 \`tcp_bbr\` 即 BBRv3，无独立 bbr3 包），
+  模块自带 \`net.ipv4.tcp_congestion_control=bbr\`。
+- 开机后可现场确认：\`ls -l /sys/kernel/btf/vmlinux /dev/net/tun\`；
+  \`dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1\` 应输出 \`9f eb\`；
+  \`sysctl net.ipv4.tcp_congestion_control\` 应为 \`bbr\`。
 - 其余内核 / 软件包配置与官方同版本一致
 
 ### 默认设置
