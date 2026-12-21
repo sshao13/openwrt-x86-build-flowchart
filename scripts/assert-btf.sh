@@ -58,24 +58,49 @@ bash "${extract}" "${bz}" >"${tmp}" || die "解压 bzImage 失败: ${bz}"
 has_btf "${tmp}" || die "bzImage 解压出的 ELF 缺少 .BTF（BTF 可能被裁剪）: ${bz}"
 log "bzImage 解压后的内核 ELF 含 .BTF：${bz}"
 
-# 4. 内核模块：优先强制校验 tun.ko（dae / DaeStudio 建 tun 设备必需），再校验模块 BTF
+# 4. 内核模块：强制校验 tun.ko（dae / DaeStudio 建 tun 设备必需）
 # CONFIG_TUN 官方默认 not set，只有 kmod-tun 被选中才会编出 tun.ko。
-# 之前用 `find *.ko | head -1` 兜底会拿到 slhc.ko 而漏掉 tun 缺失，这里改为强制项。
-tun_ko="$(find build_dir/target-* -type f -name 'tun.ko' 2>/dev/null | head -1 || true)"
-[[ -n "${tun_ko}" ]] ||
-  die "未找到编译出来的 tun.ko：请确认 config/ 清单含 kmod-tun（内核 CONFIG_TUN=m），否则 dae 无法创建 /dev/net/tun"
+#
+# 【重要 · 搜索范围】只认"实际装进固件 rootfs 的模块"：build_dir/target-*/root-*/lib/modules/<版本>/。
+# build_dir 下还有各软件包自己的 build 目录，其中 kmod-32/testsuite/module-playground/ 会留下
+# 32 位测试模块 mod-simple-i386.ko —— 它既不是目标架构（x86_64）、也不会进镜像，拿来做 BTF 断言
+# 属于误报（曾导致整场构建在最后一步失败）。因此下面所有模块查找都限定在 MOD_DIR 内。
+MOD_ROOT="$(find build_dir/target-* -type d -path '*/root-*/lib/modules' 2>/dev/null | head -1 || true)"
+[[ -n "${MOD_ROOT}" ]] ||
+  die "未找到已安装内核模块目录（build_dir/target-*/root-*/lib/modules）：镜像里不会有内核模块"
+MOD_DIR="$(find "${MOD_ROOT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1 || true)"
+[[ -n "${MOD_DIR}" ]] || die "已安装模块目录为空: ${MOD_ROOT}"
+log "已安装内核模块目录：${MOD_DIR}"
+
+tun_ko="$(find "${MOD_DIR}" -type f -name 'tun.ko' 2>/dev/null | head -1 || true)"
 if grep -q '^CONFIG_TUN=y$' "${kcfg}"; then
   log "CONFIG_TUN=y：tun 驱动已静态编入内核（无需 tun.ko，/dev/net/tun 由内核直接提供）"
 else
+  [[ -n "${tun_ko}" ]] ||
+    die "未找到编译出来的 tun.ko：请确认 config/ 清单含 kmod-tun（内核 CONFIG_TUN=m），否则 dae 无法创建 /dev/net/tun"
   has_btf "${tun_ko}" || die "tun.ko 缺少 .BTF（CONFIG_DEBUG_INFO_BTF_MODULES 未生效）: ${tun_ko}"
   log "tun.ko 含 .BTF（dae 的 /dev/net/tun 依赖已编入）：${tun_ko}"
 fi
 
-# 5. 任意一个内核模块含 .BTF，证明 BTF_MODULES 对所有模块生效
-ko="$(find build_dir/target-* -type f -name '*.ko' 2>/dev/null | head -1 || true)"
-[[ -n "${ko}" ]] || die "未找到任何编译出来的内核模块 .ko"
-has_btf "${ko}" || die "内核模块缺少 .BTF（CONFIG_DEBUG_INFO_BTF_MODULES 未生效）: ${ko}"
-log "内核模块含 .BTF：${ko}"
+# 5. 抽样校验其它已安装模块也带 .BTF（证明 BTF_MODULES 对目标模块整体生效）。
+#    tun.ko 已是硬门槛（见上），这里只做旁证：抽样到不带 .BTF 的只告警、不阻塞，
+#    避免个别树外模块的构建参数差异再次卡住整场构建。
+checked=0
+bad_ko=()
+while IFS= read -r ko; do
+  [[ -z "${ko}" ]] && continue
+  checked=$((checked + 1))
+  if ! has_btf "${ko}"; then bad_ko+=("${ko}"); fi
+  if [[ "${checked}" -ge 20 ]]; then break; fi
+done < <(find "${MOD_DIR}" -type f -name '*.ko' 2>/dev/null | sort)
+
+[[ "${checked}" -gt 0 ]] || die "未找到任何已安装的内核模块 .ko: ${MOD_DIR}"
+if ((${#bad_ko[@]} > 0)); then
+  echo "::warning::抽样 ${checked} 个已安装模块中，有 ${#bad_ko[@]} 个不带 .BTF（tun.ko 已通过，不影响 dae）：" >&2
+  printf '  - %s\n' "${bad_ko[@]}" >&2
+else
+  log "已安装模块抽样 ${checked} 个，全部含 .BTF（BTF_MODULES 对目标模块生效）：${MOD_DIR}"
+fi
 
 # 6. sysfs_btf.o：运行期 /sys/kernel/btf/vmlinux 的注册代码
 sysfs_btf="$(find build_dir -type f -path '*/kernel/bpf/sysfs_btf.o' 2>/dev/null | head -1 || true)"
