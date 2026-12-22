@@ -85,15 +85,6 @@ ppp
 ppp-mod-pppoe
 kmod-pppoe
 
-# --- 容器（可选：不需要可整组删掉） ---
-luci-app-dockerman
-luci-i18n-dockerman-zh-cn
-docker
-dockerd
-containerd
-runc
-tini
-
 # --- 系统与存储 ---
 bash
 nano

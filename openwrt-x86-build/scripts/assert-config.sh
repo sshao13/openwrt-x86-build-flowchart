@@ -52,6 +52,19 @@ done
 # BBRv3：Linux 6.x 的 tcp_bbr 即 BBRv3，无独立 bbr3 包；确认已选中（模块自带 bbr sysctl）
 need '^CONFIG_PACKAGE_kmod-tcp-bbr=y$' 'CONFIG_PACKAGE_kmod-tcp-bbr=y（BBRv3 拥塞控制）'
 
+# --- Open-Box 运行依赖（与 dae 共用）：nft queue / nft nat ---
+# kmod-nft-queue: nft_queue.ko；缺它 Open-Box 会告警「缺少系统依赖:kmod-nft-queue」
+need '^CONFIG_PACKAGE_kmod-nft-queue=y$' 'CONFIG_PACKAGE_kmod-nft-queue=y（Open-Box 首包预判 / nft_queue）'
+need '^CONFIG_PACKAGE_kmod-nft-nat=y$' 'CONFIG_PACKAGE_kmod-nft-nat=y（Open-Box NAT / nft_redir）'
+
+# --- curl 必须用 OpenSSL 后端 ---
+# 25.12 默认 mbedTLS，下载 GitHub Release 会报 curl: (56) ssl_read returned: (-0x0000)
+need '^CONFIG_LIBCURL_OPENSSL=y$' 'CONFIG_LIBCURL_OPENSSL=y（curl 使用 OpenSSL 后端）'
+if grep -q '^CONFIG_LIBCURL_MBEDTLS=y$' "${cfg}"; then
+  echo "::error::CONFIG_LIBCURL_MBEDTLS=y 仍被选中；curl 必须使用 OpenSSL 后端"
+  fail=1
+fi
+
 # --- 软件包 ---
 # luci-i18n-*-zh-cn / -zh-tw 是 HIDDEN 包，靠全局语言开关选中：
 #   luci-i18n-*-zh-cn -> CONFIG_LUCI_LANG_zh_Hans=y

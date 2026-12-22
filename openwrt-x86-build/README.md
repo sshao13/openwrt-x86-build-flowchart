@@ -3,8 +3,12 @@
 用一条 GitHub Actions 工作流，从 OpenWrt 官方 **源码**（tag `v<版本>`）编译 x86-64 固件并自动发布 Release。
 内核显式开启 **BTF**（`CONFIG_KERNEL_DEBUG_INFO_BTF=y`），编译后静态校验 `.BTF` 段与 `sysfs_btf.o`，
 并尽力用 QEMU 启动刚编出的内核实测运行期 **`/sys/kernel/btf/vmlinux`**（**DaeStudio 只认这个路径**）。
-DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`kmod-tcp-bbr`）。
-产物包含 squashfs / ext4 × UEFI / BIOS 四种组合镜像，带 nginx + LuCI、Docker、常用插件与网卡驱动。
+DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`kmod-tcp-bbr`）；
+同时把 **Open-Box** 安装预检的依赖（`kmod-nft-queue` / `kmod-nft-nat` / `kmod-veth` / `kmod-tun` /
+`ip-full` / `ca-bundle`）一并编进固件，并把 `curl` 的 SSL 后端从 25.12 默认的 mbedTLS 切换为 **OpenSSL**
+（修复下载 GitHub Release 时 `curl: (56) ssl_read returned: (-0x0000)`）；并集成 **FlowCone**
+（`QiuSimons/FlowCone` 0.2.9-r1，eBPF TCX UDP Full-Cone NAT + `nat6` + LuCI 页面，由 `build.sh` 从源码用 Rust 编译）。
+产物包含 squashfs / ext4 × UEFI / BIOS 四种组合镜像，带 nginx + LuCI、FlowCone、常用插件与网卡驱动（已按要求移除 Docker）。
 
 > **为什么从 ImageBuilder 改成源码编译？**
 > ImageBuilder 只消费官方预编译的 kernel 包，无法更改内核编译选项；实测官方 24.10.8 的 `tun.ko`
@@ -33,10 +37,18 @@ openwrt-x86-build/
 │   ├── assert-manifest.sh             # 校验包真的进了镜像
 │   ├── release-notes.sh               # 生成 Release 说明
 │   └── build.sh                       # 克隆源码、feeds、编译、校验、打包、发布
-└── files/etc/uci-defaults/
-    ├── 98-ebpf-bpf                    # dae/DaeStudio 环境：bpffs 挂载 + tun 模块自动加载
-    └── 99-defaults                    # 首次启动配置：主机名 / 时区 / LAN 10.0.0.1 / nginx
+├── files/etc/uci-defaults/
+│   ├── 98-ebpf-bpf                    # dae/DaeStudio 环境：bpffs 挂载 + tun 模块自动加载
+│   └── 99-defaults                    # 首次启动配置：主机名 / 时区 / LAN 10.0.0.1 / nginx
+└── packages/                          # FlowCone 本地 OpenWrt 包（build.sh 拷进源码树）
+    ├── flowcone/                      # flowcone 守护进程包（Rust 编译）
+    ├── nat6/                          # IPv6 NAT 辅助脚本
+    └── luci-app-flowcone/             # LuCI 配置页面（网络 → FlowCone）
 ```
+
+> FlowCone 源码不随仓库保存：`build.sh` 在构建时克隆 `QiuSimons/FlowCone` 的 tag
+> `flowcone_0.2.9-r1` 到工作目录，并设置 `FLOWCONE_SRC_DIR` 供 `flowcone` 包编译；
+> GitHub Actions 的 `Prepare Rust toolchain for FlowCone` 步骤会补 `x86_64-unknown-linux-musl` 目标。
 
 ## 快速开始
 
@@ -44,7 +56,7 @@ openwrt-x86-build/
 2. （可选）仓库 `Settings → Secrets and variables → Actions → Variables` 新建 `ROOT_PASSWORD`，
    不设置则初始密码为 `password`。
 3. `Actions → Build x86-64 firmware (BTF) → Run workflow`，选择 `25.12` 或 `24.10` 后运行。
-   - 首次编译 **约 1.5–3 小时**（含工具链、内核、Docker/ Samba/ OpenVPN 等 100 多个包）；
+   - 首次编译 **约 1.5–3 小时**（含工具链、内核、Rust FlowCone、Samba/ OpenVPN 等 120 多个包）；
    - job 超时设为 350 分钟，运行器磁盘会先清理约 20–30 GB 再开始。
 4. 构建完成后到 `Releases` 下载产物，校验并刷写：
 
@@ -71,10 +83,11 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 1. `packages-for.sh <系列>` 合并包清单；
 2. `git clone --depth 1 -b v<版本>` 克隆 `openwrt/openwrt`，`./scripts/feeds update -a && install -a`；
 3. 写入 `files/` 覆盖层，并用 `openssl passwd -6` 生成只含 SHA-512 哈希的 root 密码脚本；
-4. `render-config.py` 生成 `.config` 种子（x86/64 generic、rootfs 1024 MB、BTF 三元组、包清单），
-   再 `make defconfig`；
-5. `assert-config.sh` 校验 defconfig 结果：`CONFIG_KERNEL_DEBUG_INFO_BTF=y`、`CONFIG_DWARVES=y`、
-   `CONFIG_KERNEL_DEBUG_INFO_REDUCED` 未启用，且 **tun / 透明代理 / eBPF / BBRv3** 相关包全部 `=y`；
+4. `render-config.py` 生成 `.config` 种子（x86/64 generic、rootfs 1024 MB、BTF 三元组、包清单、
+   `CONFIG_LIBCURL_OPENSSL=y`），再 `make defconfig`；若 libcurl 后端仍不是 OpenSSL，`build.sh` 会自动改写并重跑 defconfig；
+5. 校验 defconfig 结果（`build.sh` 内联，不依赖仓库脚本版本）：`CONFIG_KERNEL_DEBUG_INFO_BTF=y`、`CONFIG_DWARVES=y`、
+   `CONFIG_KERNEL_DEBUG_INFO_REDUCED` 未启用，**tun / 透明代理 / eBPF / BBRv3 / nft-queue / nft-nat** 相关包全部 `=y`，
+   且 `CONFIG_LIBCURL_OPENSSL=y`、未启用 `CONFIG_LIBCURL_MBEDTLS`；
 6. `make download` → `make -j$(nproc)`；
 7. `assert-btf.sh` 静态校验：内核 `.config` 的 `DEBUG_INFO_BTF=y`、`DEBUG_INFO_BTF_MODULES=y`、`BPF=y`、
    `BPF_SYSCALL=y`、`SYSFS=y`；`kernel/bpf/sysfs_btf.o` 已编译（运行期注册 `/sys/kernel/btf/vmlinux` 的代码）；
@@ -104,8 +117,16 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 | `/sys/kernel/btf/vmlinux` | 内核 BTF 三元组 + `sysfs_btf.o`；静态校验 + 尽力实测 |
 | `/dev/net/tun` | `kmod-tun`（`CONFIG_TUN=m`）+ `files/.../98-ebpf-bpf` 开机加载 tun 并建节点 |
 | `/sys/fs/bpf`（bpffs） | `CONFIG_BPF_SYSCALL` + `98-ebpf-bpf` 开机挂载并写入 fstab |
-| eBPF 诊断 | `kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-inet-diag`、`bpftool-full` |
+| eBPF 诊断 / dae 运行依赖 | `kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-inet-diag`、`bpftool-full`、`kmod-veth`、`kmod-sched-core` + **`kmod-sched-bpf`**（`cls_bpf`/`act_bpf`，dae/daed 的 apk 硬依赖）、**`kmod-xdp-sockets-diag`**（种子自动写 `CONFIG_KERNEL_XDP_SOCKETS=y`）；`v2ray-geoip` / `v2ray-geosite` 提供 `geoip:` / `geosite:` 数据 |
 | BBRv3 | `kmod-tcp-bbr`（Linux 6.x 的 `tcp_bbr` 即 v3，无独立 bbr3 包），自带 `tcp_congestion_control=bbr` |
+| Open-Box 安装预检 | `kmod-tun`、**`kmod-nft-queue`**（`nft_queue.ko`，自动带 `kmod-nfnetlink-queue` / `kmod-nft-core`）、**`kmod-nft-nat`**（`nft_redir.ko`）、`kmod-veth`、`ip-full`、`ca-bundle`（+`ca-certificates`）；`nft` 命令由默认 `firewall4` → `nftables-json` 提供 |
+| HTTPS 下载（Open-Box / 脚本） | `curl` 用 **OpenSSL** 后端（`CONFIG_LIBCURL_OPENSSL=y`，关 `CONFIG_LIBCURL_MBEDTLS`）：25.12 默认 mbedTLS 在下载 GitHub Release 时会报 `ssl_read returned: (-0x0000)` |
+| FlowCone（UDP 全锥 NAT） | `packages/` 下本地包 `flowcone`（Rust eBPF/TCX 守护进程）+ `nat6` + `luci-app-flowcone`；依赖 `nftables`、`kmod-sched-core`、`kmod-sched-bpf`、`kmod-nft-nat`，内核 `CONFIG_BPF / BPF_SYSCALL / NET_CLS_ACT / DEBUG_INFO_BTF=y`；开机后 LuCI「网络 → FlowCone」或 `/etc/init.d/flowcone status` |
+
+> **为什么 dae 的 kmod 必须在编译时装进固件**：OpenWrt 的 kmod 包与内核同一次构建绑定（包版本带内核配置哈希）。
+> 在线 kmods 源只为官方内核提供模块（官方 25.12.7 x86/64 为 `6.12.122-1-4ccadfe0…`），而本固件是自编内核
+> （如 `6.12.122~10a3344826…`，开启了 BTF 等选项），哈希不同 → `apk add` 在线装任何 kmod 都会失败。
+> 因此 dae/daed 需要的内核模块只能像 `kmod-tun` 一样写进 `config/25-config-common` 一起编译。
 
 种子中的 `CONFIG_KERNEL_*` 会被 OpenWrt 的 `Kernel/Configure` 去掉 `KERNEL_` 前缀写入内核 `.config`
 （见 `include/kernel-defaults.mk`），所以最终是 `CONFIG_DEBUG_INFO_BTF=y`；`tools/dwarves`（pahole）
@@ -114,6 +135,7 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 ## 本地运行
 
 需要 Linux（或 WSL）+ bash、curl、python3、openssl、git、gcc/make 等 OpenWrt 构建依赖，以及 `gh` CLI；
+编译 FlowCone 还需要 Rust（`cargo`/`rustup`）与 `x86_64-unknown-linux-musl` 目标（Actions 工作流已自动安装）；
 运行期 BTF 实测（可选，失败不阻塞）需要 `qemu-system-x86_64` 与静态 busybox
 （Ubuntu/Debian：`sudo apt-get install -y qemu-system-x86 busybox-static`）：
 
@@ -129,7 +151,7 @@ bash scripts/build.sh 25.12.6
 - 新增前先到官方索引确认包名存在：
   `https://downloads.openwrt.org/releases/<版本>/packages/x86_64/luci/index.json`（或 `base` / `packages` / `routing` / `telephony`）。
 - 25.12 用 apk、24.10 用 opkg，两个系列包名不完全通用，建议分别核对。
-- 不需要 Docker 时，把配置文件里「容器」整组删掉可明显缩短编译时间、缩小镜像。
+- Docker 整组已按需求从 25.12 / 24.10 配置中移除（不安装 dockerd/containerd/runc/dockerman），编译更快、镜像更小。
 
 ## 排错
 
@@ -141,14 +163,22 @@ bash scripts/build.sh 25.12.6
 | `无法探测 25.12.x 的版本` | 访问 downloads.openwrt.org 或 GitHub 失败，或系列号写错（`abc` 之类）；重跑或检查系列输入 |
 | 克隆失败 `Remote branch vX.Y.Z not found` | 版本 tag 不存在；检查版本号或官方是否已发版 |
 | `assert-config` 报 `CONFIG_KERNEL_DEBUG_INFO_BTF 未保留` | 种子里的 `CONFIG_KERNEL_DEBUG_INFO_REDUCED` 被改回 y 或 `DEBUG_INFO` 被关；保持 `render-config.py` 原样 |
-| `assert-config` 报一批 `luci-i18n-*-zh-cn` 未选中 | 25.12 的语言包是 `HIDDEN:=1` 隐藏包，不能用 `CONFIG_PACKAGE_luci-i18n-xxx-zh-cn=y` 选中；新版 `render-config.py` 已自动转成全局开关 `CONFIG_LUCI_LANG_zh_Hans=y`，`assert-config.sh` 也按开关校验——把这两个脚本整文件覆盖后重跑即可；清单里的 `luci-i18n-*-zh-cn` 行不用删 |
+| `assert-config` 报一批 `luci-i18n-*-zh-cn` 未选中 | 25.12 的语言包是 `HIDDEN:=1` 隐藏包（`DEFAULT:=LUCI_LANG_zh_Hans\|\|(ALL&&m)`），只能靠全局开关 `CONFIG_LUCI_LANG_zh_Hans=y` 选中，逐包写 `CONFIG_PACKAGE_` 会被 defconfig 丢弃。**新版 `build.sh` 已彻底自愈**：① 第 4 步按清单幂等注入语言开关；② 配置校验已**内联**进 build.sh，不再调用仓库的 `assert-config.sh`，且语言包按"开关 或 逐包行"任一满足即通过。因此只要 `build.sh` 是新版就一定能过，仓库里其它脚本新旧都无所谓——把 **`build.sh` 整文件覆盖**后重跑即可；清单里的 `luci-i18n-*-zh-cn` 行不用删 |
+| 日志里没有 `build.sh 版本: ...` 这一行 | 说明 runner 上跑的还是**旧版 build.sh**（新版开头会打印版本标记）。确认 `scripts/build.sh` 已整文件覆盖并 push 到默认分支 |
 | `make defconfig` 打印 `recursive dependency detected`（dnsdist/snort3/knot-resolver 等） | `feeds install -a` 装进来的无关包自依赖，是上游 feed 的噪音，屏幕上仍会写 `configuration written to .config`，**不影响构建**；忽略即可，真正失败以 `assert-config` 的输出为准 |
 | `assert-config` 报某包未选中 | 包名不在该版本源码/软件源或依赖冲突；按提示删改 `config/` 清单 |
+| `assert-btf` 报 `内核模块缺少 .BTF` 且路径是 `kmod-32/testsuite/module-playground/mod-simple-i386.ko` | **旧版校验脚本的误报**，构建本身没问题（vmlinux / bzImage / tun.ko 都已通过）。它扫到了 kmod 软件包 build 目录里 32 位测试模块——既不是目标架构、也不会进镜像。**新版 `build.sh`（r5）已把静态 BTF 校验内联**并只扫描实际装进固件的 `build_dir/target-*/root-*/lib/modules/<版本>/`，不再调用仓库里的 `assert-btf.sh`；因此**只需覆盖 `build.sh` 一个文件**即可，`assert-btf.sh` 同步修好仅供本地单独使用 |
 | `assert-btf` 报缺少 `.BTF` / `sysfs_btf.o` | 内核没用上 BTF 或缺少 BPF/SYSFS；看 `build.log` 中 `CONFIG_DEBUG_INFO_BTF`、pahole 相关行 |
 | `assert-btf` 报 `未找到 tun.ko` | `kmod-tun` 没被选中（内核 `CONFIG_TUN` 默认 not set）；确认 `config/` 清单含 `kmod-tun` |
 | `assert-runtime-btf` 报缺少 qemu/busybox | 仅告警不阻塞；本地补齐用 `sudo apt-get install -y qemu-system-x86 busybox-static`，Actions 已安装 |
 | `assert-runtime-btf` 未通过（WARN） | 测试脚手架问题，不影响固件；按脚本打印的串口日志排查；设 `STRICT_RUNTIME_BTF=1` 可转为硬失败 |
 | 固件里 DaeStudio 体检某项不通过 | 对照上文「DaeStudio 依赖落点一览」：BTF 看 `/sys/kernel/btf/vmlinux`，tun 看 `/dev/net/tun`，bpffs 看 `/sys/fs/bpf`，BBR 看 `sysctl net.ipv4.tcp_congestion_control` |
+| 装 dae/daed 报 `kmod-sched-bpf (no such package)` | 旧版固件清单漏了 dae 的 kmod 依赖（`kmod-sched-bpf` / `kmod-xdp-sockets-diag`）。**自编内核的 kmod 不能在线装**（内核哈希与官方不同），必须写进 `config/25-config-common` 重编。新版清单已加入：`kmod-sched-core`、`kmod-sched-bpf`、`kmod-xdp-sockets-diag`、`v2ray-geoip`、`v2ray-geosite`；`render-config.py` 检测到 `kmod-xdp-sockets-diag` 会自动写 `CONFIG_KERNEL_XDP_SOCKETS=y`（否则该 kmod 因 `@KERNEL_XDP_SOCKETS` 被 defconfig 丢弃） |
+| 装 Open-Box 报 `缺少系统依赖:kmod-nft-queue` / `仍缺 kmod-nft-queue` | 旧版固件没有 `nft_queue.ko`。`kmod-nft-queue` 依赖当前内核，自编内核哈希与官方不同，**不能在线 apk add**；新版 `config/25-config-common` 已加入 `kmod-nft-queue`、`kmod-nft-nat`，同时显式列出 `ca-bundle`、`kmod-veth`、`kmod-tun`、`ip-full`。覆盖 `config/25-config-common`（或解压新版 zip）重建并刷机后，Open-Box 预检全部通过；旧固件可先按提示不装它继续用（仅「首包预判放行」不可用），或装新版固件 |
+| 装 Open-Box 下载发布包报 `curl: (56) ssl_read returned: (-0x0000)` | 25.12 默认 `libcurl` 用 mbedTLS 后端，下载 GitHub Release（TLS 大文件/重定向）时会 TLS 读失败。新版 `render-config.py` 写 `CONFIG_LIBCURL_OPENSSL=y`（并关闭 mbedTLS），`build.sh` r7 还会在 defconfig 后自愈强制切换为 OpenSSL；重建后不再出现。**旧固件临时绕过**：重跑安装脚本走镜像 `sh /tmp/install.sh --mirror`（脚本支持 `--mirror [前缀]`，内置 ghfast.top / gh-proxy.com / gh.llkk.cc）；或设 `OPENBOX_FETCH_PROXY=http://代理:端口`；或电脑下载 `open-box-vX-linux-x64.tar.gz` 后 `--file` 离线安装 |
+| 把安装脚本粘进 ssh 后报 `-ash: syntax error: unexpected word (expecting ")")`、`not found` | 粘贴的是**脚本文本**，ash 逐行当命令执行导致的语法错误。应保存成文件执行：`wget -O /tmp/install.sh <URL> && sh /tmp/install.sh`（或 `wget -O - <URL> \| sh`），不要整段粘到提示符 |
 | `make download` 失败 | 下载源网络问题；重跑即可，`~/openwrt-dl` 已缓存 |
-| 编译超时 / 磁盘不足 | 去掉 Docker 整组或减少包；日志里看 `No space left on device` |
+| FlowCone 编译失败（`cargo not found` / 缺 `x86_64-unknown-linux-musl` / crates.io 拉取失败） | 确认工作流跑了 `Prepare Rust toolchain for FlowCone` 步骤；本地编译先 `rustup target add x86_64-unknown-linux-musl`，并保证能访问 crates.io；日志里搜 `flowcone` 看具体报错 |
+| FlowCone 装好后服务未运行 / 无「网络 → FlowCone」菜单 | 检查 `flowcone`、`nat6`、`luci-app-flowcone` 是否在 manifest 里；SSH 执行 `/etc/init.d/flowcone start`、`logread -e flowcone`；FlowCone 针对 WAN 设备工作，默认 `interface` 留空会自动找 wan，需先配置好 WAN；IPv6 NAT 默认关闭，打开会联动 `nat6` |
+| 编译超时 / 磁盘不足 | 减少 `config/` 里不需要的包；日志里看 `No space left on device` |
 | 定时任务不重建 | 同版本 Release 已存在会跳过；手动触发一次即可强制重建 |

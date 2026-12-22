@@ -21,6 +21,13 @@ cat <<EOF
 - **bpffs**：开机自动挂载 \`/sys/fs/bpf\`（DaeStudio System Doctor 的必检项）。
 - **BBRv3**：\`kmod-tcp-bbr\`（Linux 主线 5.19+ 的 \`tcp_bbr\` 即 BBRv3，无独立 bbr3 包），
   模块自带 \`net.ipv4.tcp_congestion_control=bbr\`。
+- **dae / daed**：已内置 \`kmod-tun\`、\`kmod-inet-diag\`、\`kmod-nft-tproxy\`、\`kmod-nft-socket\`、
+  \`kmod-nft-offload\`、\`kmod-sched-core\`、\`kmod-sched-bpf\`、\`kmod-xdp-sockets-diag\`、
+  \`v2ray-geoip\`、\`v2ray-geosite\`、\`bpftool-full\`。
+- **Open-Box 依赖**：已内置 \`kmod-nft-queue\`（\`nft_queue.ko\`）、\`kmod-nft-nat\`、\`kmod-veth\`、
+  \`kmod-tun\`、\`ip-full\`、\`ca-bundle\`；安装预检不再缺 \`kmod-nft-queue\`。
+- **curl 使用 OpenSSL 后端**：\`CONFIG_LIBCURL_OPENSSL=y\`（关闭默认 mbedTLS），
+  修复下载 GitHub Release 等 HTTPS 文件时 \`curl: (56) ssl_read returned: (-0x0000)\`。
 - 开机后可现场确认：\`ls -l /sys/kernel/btf/vmlinux /dev/net/tun\`；
   \`dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1\` 应输出 \`9f eb\`；
   \`sysctl net.ipv4.tcp_congestion_control\` 应为 \`bbr\`。

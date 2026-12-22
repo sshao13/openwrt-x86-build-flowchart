@@ -20,7 +20,9 @@ luci-i18n-attendedsysupgrade-zh-cn
 ip-full
 curl
 ca-certificates
+ca-bundle
 openssh-sftp-server
+# nftables 命令行由默认的 firewall4 -> nftables-json 提供（Open-Box 预检需要 nft 命令）
 
 # --- dae / DaeStudio 运行依赖（eBPF + TUN + bpffs，务必保留）---
 # kmod-tun: 内核 CONFIG_TUN=m，提供 /dev/net/tun（dae 的 tun 模式必需）
@@ -33,6 +35,31 @@ kmod-nft-tproxy
 kmod-nft-socket
 kmod-nft-offload
 bpftool-full
+# kmod-sched-core / kmod-sched-bpf: eBPF 流量调度与分类（cls_bpf / act_bpf）；
+#   dae / daed 的 apk 包硬依赖 kmod-sched-bpf（缺少会报 "no such package"）
+kmod-sched-core
+kmod-sched-bpf
+# kmod-xdp-sockets-diag: AF_XDP socket 诊断；依赖内核 KERNEL_XDP_SOCKETS=y
+#   （render-config.py 检测到本包时自动在种子里写 CONFIG_KERNEL_XDP_SOCKETS=y）
+kmod-xdp-sockets-diag
+# v2ray-geoip / v2ray-geosite: dae / daed 的 geoip: / geosite: 规则数据
+v2ray-geoip
+v2ray-geosite
+
+# --- Open-Box / nftables 队列依赖（与 dae 共用，装进固件后无需在线补 kmod）---
+# Open-Box 安装脚本预检: kmod-tun / kmod-nft-queue / kmod-nft-nat / kmod-veth /
+#   ip-full / ca-bundle / nft；缺 kmod-nft-queue 时只会告警，但入口「首包预判放行」不可用。
+# kmod-nft-queue: nft_queue.ko（nf_tables queue 表达式，依赖 kmod-nfnetlink-queue + kmod-nft-core）
+# kmod-nft-nat: nft_redir.ko（Open-Box 旁路由重定向 / NAT）
+kmod-nft-queue
+kmod-nft-nat
+
+# --- FlowCone：eBPF TCX UDP Full-Cone NAT（源码包 + LuCI 页面）---
+# 上游 QiuSimons/FlowCone 0.2.9-r1；build.sh 会把 packages/ 下三个本地包拷进 OpenWrt
+# package/ 并克隆 FlowCone 源码用 Rust 编译（flowcone 依赖 nftables + kmod-sched-core + kmod-sched-bpf）
+flowcone
+nat6
+luci-app-flowcone
 
 # --- 常用服务 ---
 luci-app-ttyd
@@ -83,15 +110,6 @@ luci-proto-ppp
 ppp
 ppp-mod-pppoe
 kmod-pppoe
-
-# --- 容器（可选：不需要可整组删掉） ---
-luci-app-dockerman
-luci-i18n-dockerman-zh-cn
-docker
-dockerd
-containerd
-runc
-tini
 
 # --- 系统与存储 ---
 bash

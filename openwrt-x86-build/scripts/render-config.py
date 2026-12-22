@@ -81,6 +81,24 @@ def main() -> int:
         "# --- 构建机磁盘优化：编完一个包即清理它的 build_dir（不影响内核目录）---",
         "CONFIG_AUTOREMOVE=y",
     ]
+    if any(p == "kmod-xdp-sockets-diag" for p in pkgs):
+        out += [
+            "",
+            "# --- XDP sockets（kmod-xdp-sockets-diag 的 DEPENDS 是 @KERNEL_XDP_SOCKETS）---",
+            "# Config-kernel.in 中 KERNEL_XDP_SOCKETS 默认 n，不写这行则该 kmod 会被 defconfig 丢弃",
+            "CONFIG_KERNEL_XDP_SOCKETS=y",
+        ]
+    if any(p == "curl" for p in pkgs):
+        out += [
+            "",
+            "# --- libcurl 改用 OpenSSL 后端（25.12 默认 mbedTLS）---",
+            "# mbedTLS 后端实测下载 GitHub Release 等 HTTPS 文件会报: curl: (56) ssl_read returned: (-0x0000)；",
+            "# 切换 OpenSSL 后下载稳定（脚本/包管理器安装依赖、Open-Box 等都不再因 TLS 读失败中断）。",
+            "# libcurl 的 SSL 选项在 if PACKAGE_libcurl 内，先显式选中 libcurl，再用 choice 选中 OPENSSL。",
+            "CONFIG_PACKAGE_libcurl=y",
+            "CONFIG_LIBCURL_OPENSSL=y",
+            "# CONFIG_LIBCURL_MBEDTLS is not set",
+        ]
     if lang_switches:
         out += [
             "",
