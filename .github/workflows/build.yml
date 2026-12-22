@@ -49,6 +49,21 @@ jobs:
             python3-yaml rsync unzip zlib1g-dev file wget zstd \
             qemu-system-x86 busybox-static
 
+      - name: Prepare Rust toolchain for FlowCone
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          fi
+          if command -v rustup >/dev/null 2>&1; then
+            rustup update stable
+            rustup target add x86_64-unknown-linux-musl
+          fi
+          cargo --version
+
       - name: Detect latest OpenWrt version
         id: ver
         run: |
