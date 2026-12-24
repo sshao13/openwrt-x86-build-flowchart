@@ -31,7 +31,7 @@ cd "${REPO}"
 mkdir -p "${WORK}"
 
 # 版本标记：用于确认 runner 上实际跑的是哪一版 build.sh（排查"改了没生效"时最有用）
-log "build.sh 版本: 2026-12-24-r12 · 仅维护 OpenWrt 25.12（移除 24.10 配置与分支） + boot 32 MB + rootfs 2048 MB(2 GB) + 移除 attendedsysupgrade 提示 + 内核 cgroups/kprobes/BPF events 基线 + kmod-nft-xfrm + BBRv3(20 补丁·适配 6.12.122)+TCP Brutal+Shortcut-FE(UDP 入站·适配 6.12.122) + FlowCone(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖 + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联"
+log "build.sh 版本: 2026-12-24-r13 · 仅维护 OpenWrt 25.12（移除 24.10 配置与分支） + boot 32 MB + rootfs 2048 MB(2 GB) + 移除 attendedsysupgrade 提示 + 内核 cgroups/kprobes/BPF events 基线 + kmod-nft-xfrm + BBRv3(20 补丁·适配 6.12.122)+TCP Brutal+Shortcut-FE(UDP 入站·适配 6.12.122·修正 953 hunk 计数)+ FlowCone(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖 + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联 + 失败详细定位"
 
 # ---------- 1. 包清单 ----------
 PKG_FILE="${WORK}/packages.txt"
@@ -375,7 +375,14 @@ BUILD_LOG="${WORK}/build.log"
 if ! make -j"$(nproc)" 2>&1 | tee "${BUILD_LOG}"; then
   echo "" >&2
   echo "::error::源码编译失败，错误行摘录：" >&2
-  grep -nE "error:|Error [0-9]|ERROR:|No rule to make|fatal error" "${BUILD_LOG}" | tail -30 >&2 || true
+  grep -nE "Hunk #[0-9]+ (FAILED|IGNORED)|Patch failed|\.rej|Reversed \(or previously applied\)|error:|Error [0-9]|ERROR:|No rule to make|fatal error" "${BUILD_LOG}" | tail -40 >&2 || true
+  # 静默编译（非 V=s）不打印打补丁细节，上面只能看到 "toolchain/kernel-headers failed to build"
+  # 这里只复跑该子目标并用 V=s 打印详细日志（命中缓存，通常几十秒），直接暴露是哪个补丁/哪个 hunk 失败
+  if grep -q "toolchain/kernel-headers failed to build" "${BUILD_LOG}"; then
+    echo "" >&2
+    echo "::error::toolchain/kernel-headers 失败，复跑 V=s 定位具体补丁（tail -100）：" >&2
+    timeout 300 make V=s toolchain/kernel-headers/compile 2>&1 | tail -100 >&2 || true
+  fi
   echo "    完整日志见上方日志区" >&2
   exit 1
 fi

@@ -17,7 +17,7 @@ Signed-off-by: Xiaoping Fan <xfan@codeaurora.org>
 
 --- a/include/linux/if_bridge.h
 +++ b/include/linux/if_bridge.h
-@@ -99,5 +99,8 @@ void brioctl_set(int (*hook)(struct net *net, unsigned int cmd,
+@@ -99,7 +99,10 @@ void brioctl_set(int (*hook)(struct net *net, unsigned int cmd,
  void brioctl_set(int (*hook)(struct net *net, unsigned int cmd,
  			     void __user *uarg));
  int br_ioctl_call(struct net *net, unsigned int cmd, void __user *uarg);
