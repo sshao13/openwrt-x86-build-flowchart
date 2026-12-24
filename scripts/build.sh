@@ -31,7 +31,7 @@ cd "${REPO}"
 mkdir -p "${WORK}"
 
 # 版本标记：用于确认 runner 上实际跑的是哪一版 build.sh（排查"改了没生效"时最有用）
-log "build.sh 版本: 2026-12-22-r8 · 含 FlowCone 源码包(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖(kmod-nft-queue/kmod-nft-nat) + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联"
+log "build.sh 版本: 2026-12-24-r9 · boot 分区 32 MB + rootfs 分区 2048 MB(2 GB) + 移除 attendedsysupgrade 自动更新提示 + 含 FlowCone 源码包(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖(kmod-nft-queue/kmod-nft-nat) + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联"
 
 # ---------- 1. 包清单 ----------
 PKG_FILE="${WORK}/packages.txt"
@@ -172,7 +172,7 @@ fi
 chmod +x "${UCI_DIR}"/* 2>/dev/null || true
 
 # ---------- 4. 生成 .config 并 defconfig ----------
-log "渲染 .config 种子（x86/64 generic · rootfs 1024 MB · CONFIG_KERNEL_DEBUG_INFO_BTF=y）"
+log "渲染 .config 种子（x86/64 generic · boot 32 MB · rootfs 2048 MB（2 GB） · CONFIG_KERNEL_DEBUG_INFO_BTF=y）"
 python3 "${REPO}/scripts/render-config.py" "${PKG_FILE}" >"${SRC}/.config"
 
 # 【语言包自愈 · 兜底加固】
@@ -234,7 +234,8 @@ if ! grep -qE '^CONFIG_TARGET_x86_64_(DEVICE_generic|Generic)=y$|^CONFIG_TARGET_
   echo "::error::未选中 x86/64 generic profile" >&2
   assert_fail=1
 fi
-need_cfg '^CONFIG_TARGET_ROOTFS_PARTSIZE=1024$' 'CONFIG_TARGET_ROOTFS_PARTSIZE=1024'
+need_cfg '^CONFIG_TARGET_KERNEL_PARTSIZE=32$' 'CONFIG_TARGET_KERNEL_PARTSIZE=32（32 MB boot 分区）'
+need_cfg '^CONFIG_TARGET_ROOTFS_PARTSIZE=2048$' 'CONFIG_TARGET_ROOTFS_PARTSIZE=2048（2 GB rootfs 分区）'
 need_cfg '^CONFIG_KERNEL_DEBUG_INFO=y$' 'CONFIG_KERNEL_DEBUG_INFO=y'
 if grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y$' "${CFG}"; then
   echo "::error::CONFIG_KERNEL_DEBUG_INFO_REDUCED=y 会禁用 BTF，必须为 n" >&2

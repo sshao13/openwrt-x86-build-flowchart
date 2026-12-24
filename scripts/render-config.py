@@ -66,8 +66,10 @@ def main() -> int:
         "CONFIG_TARGET_x86=y",
         "CONFIG_TARGET_x86_64=y",
         "CONFIG_TARGET_x86_64_DEVICE_generic=y",
-        "CONFIG_TARGET_KERNEL_PARTSIZE=16",
-        "CONFIG_TARGET_ROOTFS_PARTSIZE=1024",
+        "# boot(内核) 分区 32 MB（OpenWrt 默认 16 MB；加大到 32 MB 给内核+BTF 留余量，"
+        "代价仅多占 16 MB 磁盘，与社区常见 x86 镜像一致）",
+        "CONFIG_TARGET_KERNEL_PARTSIZE=32",
+        "CONFIG_TARGET_ROOTFS_PARTSIZE=2048",
         "CONFIG_TARGET_IMAGES_GZIP=y",
         "",
         "# --- 内核 BTF：CONFIG_DEBUG_INFO_BTF=y ---",

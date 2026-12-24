@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 用法: bash scripts/assert-config.sh <packages.txt>
 # 在 OpenWrt 源码根目录执行，校验 `make defconfig` 之后的 .config：
-#   - 目标为 x86/64 generic，rootfs 分区 1024 MB
+#   - 目标为 x86/64 generic，boot 分区 32 MB，rootfs 分区 2048 MB（2 GB）
 #   - 内核 BTF 选项确实保留（没被 defconfig 因依赖不满足丢掉）
 #   - 清单里的包全部 =y，排除项全部未选中
 # 任何一项不满足都立即失败，不让缺 BTF / 缺包的构建继续跑几个小时。
@@ -26,6 +26,7 @@ if ! grep -qE '^CONFIG_TARGET_x86_64_(DEVICE_generic|Generic)=y$|^CONFIG_TARGET_
   echo "::error::未选中 x86/64 generic profile（期望 CONFIG_TARGET_x86_64_DEVICE_generic=y）"
   fail=1
 fi
+need '^CONFIG_TARGET_KERNEL_PARTSIZE=32$' 'CONFIG_TARGET_KERNEL_PARTSIZE=32（32 MB boot 分区）'
 need '^CONFIG_TARGET_ROOTFS_PARTSIZE=2048$' 'CONFIG_TARGET_ROOTFS_PARTSIZE=2048'
 
 # --- 内核 BTF ---

@@ -14,8 +14,8 @@ luci-i18n-base-zh-cn
 luci-i18n-firewall-zh-cn
 luci-i18n-package-manager-zh-cn
 luci-app-package-manager
-luci-app-attendedsysupgrade
-luci-i18n-attendedsysupgrade-zh-cn
+# 不装 luci-app-attendedsysupgrade：它会检查官方版本并在 LuCI 顶部弹"有新固件可用"，
+# 本固件含自编内核(BTF)与本地包，ASU 在线升级用不了，提示只会误导，已移除。
 
 # --- 网络基础 ---
 ip-full

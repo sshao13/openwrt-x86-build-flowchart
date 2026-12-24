@@ -37,7 +37,7 @@ cat <<EOF
 
 - 管理地址 \`http://10.0.0.1\`，用户 \`root\`，初始密码见仓库变量 \`ROOT_PASSWORD\`（未设置时为 \`password\`），首次登录后请立即修改
 - 主机名 \`OpenWrt-X86\`，时区 \`Asia/Shanghai\`
-- Web 服务 nginx + LuCI（\`luci-nginx\`），rootfs 分区 1024 MB
+- Web 服务 nginx + LuCI（\`luci-nginx\`），boot 分区 32 MB，rootfs 分区 2048 MB（2 GB）
 
 ### 产物说明
 

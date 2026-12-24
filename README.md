@@ -24,9 +24,9 @@ DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`km
 正确做法：解压后进入文件夹，全选里面的内容再拖到 GitHub「Add file → Upload files」；或在本地用 git 覆盖后提交。
 
 确认是否更新成功（GitHub 网页直接看）：
-- `scripts/build.sh` 顶部版本行应为 `build.sh 版本: 2026-12-22-r8`；
+- `scripts/build.sh` 顶部版本行应为 `build.sh 版本: 2026-12-24-r9`；
 - `config/25-config-common` 应包含 `kmod-nft-queue`、`kmod-nft-nat`、`flowcone`，且不再有 Docker 项；
-- GitHub Actions 日志开头必须出现 `==> build.sh 版本: 2026-12-22-r8`，否则就是没跑新脚本。
+- GitHub Actions 日志开头必须出现 `==> build.sh 版本: 2026-12-24-r9`，否则就是没跑新脚本。
 
 ## 目录结构
 
@@ -95,7 +95,7 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 1. `packages-for.sh <系列>` 合并包清单；
 2. `git clone --depth 1 -b v<版本>` 克隆 `openwrt/openwrt`，`./scripts/feeds update -a && install -a`；
 3. 写入 `files/` 覆盖层，并用 `openssl passwd -6` 生成只含 SHA-512 哈希的 root 密码脚本；
-4. `render-config.py` 生成 `.config` 种子（x86/64 generic、rootfs 1024 MB、BTF 三元组、包清单、
+4. `render-config.py` 生成 `.config` 种子（x86/64 generic、boot 分区 32 MB、rootfs 2048 MB（2 GB 分区，软件包可用空间约 2 GB）、BTF 三元组、包清单、
    `CONFIG_LIBCURL_OPENSSL=y`），再 `make defconfig`；若 libcurl 后端仍不是 OpenSSL，`build.sh` 会自动改写并重跑 defconfig；
 5. 校验 defconfig 结果（`build.sh` 内联，不依赖仓库脚本版本）：`CONFIG_KERNEL_DEBUG_INFO_BTF=y`、`CONFIG_DWARVES=y`、
    `CONFIG_KERNEL_DEBUG_INFO_REDUCED` 未启用，**tun / 透明代理 / eBPF / BBRv3 / nft-queue / nft-nat** 相关包全部 `=y`，
