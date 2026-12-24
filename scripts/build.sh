@@ -31,7 +31,7 @@ cd "${REPO}"
 mkdir -p "${WORK}"
 
 # 版本标记：用于确认 runner 上实际跑的是哪一版 build.sh（排查"改了没生效"时最有用）
-log "build.sh 版本: 2026-12-24-r9 · boot 分区 32 MB + rootfs 分区 2048 MB(2 GB) + 移除 attendedsysupgrade 自动更新提示 + 含 FlowCone 源码包(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖(kmod-nft-queue/kmod-nft-nat) + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联"
+log "build.sh 版本: 2026-12-24-r10 · boot 32 MB + rootfs 2048 MB(2 GB) + 移除 attendedsysupgrade 提示 + 内核 cgroups/kprobes/BPF events 基线 + kmod-nft-xfrm + BBRv3(20 补丁)+TCP Brutal+Shortcut-FE(UDP 入站) + FlowCone(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖 + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联"
 
 # ---------- 1. 包清单 ----------
 PKG_FILE="${WORK}/packages.txt"
@@ -71,6 +71,62 @@ if grep -qx 'flowcone' "${PKG_FILE}"; then
   git clone --depth 1 --branch flowcone_0.2.9-r1 https://github.com/QiuSimons/FlowCone.git "${FLOWCONE_SRC}" ||
     die "克隆 FlowCone 失败（tag flowcone_0.2.9-r1）"
   export FLOWCONE_SRC_DIR="${FLOWCONE_SRC}"
+fi
+
+# ---------- 2c. 第三方内核扩展（BBRv3 / Shortcut-FE / TCP Brutal，25.12 专属）----------
+# 这些不在官方 feed / 官方内核里：
+#   - BBRv3：20 个内核补丁（仓库 patches/backport-6.12/010-bbr3-*.patch），原地把 net/ipv4/tcp_bbr.c
+#     升级为 BBRv3（算法名仍是 bbr），不新增内核配置符号；随 kmod-tcp-bbr 编译成模块。
+#   - Shortcut-FE：3 个内核补丁（仓库 patches/hack-6.12/601/952/953-*.patch：导出 udp_get_timeouts、
+#     conntrack 多事件注册、SFE hooks + CONFIG_SHORTCUT_FE），外加第三方包（MinimaxFlora/shortcut-fe：
+#     kmod-shortcut-fe / kmod-shortcut-fe-cm / kmod-fast-classifier），启动后支持 UDP 入站加速。
+#   - TCP Brutal：第三方包（sbwml/package_kernel_tcp-brutal，源码 apernet/tcp-brutal v1.0.3，编出 brutal.ko）。
+# 仅在 25.12 清单含 kmod-tcp-brutal 时启用（24.10 内核 6.6 不应用 6.12 补丁）。
+if grep -qx 'kmod-tcp-brutal' "${PKG_FILE}"; then
+  log "集成第三方内核扩展：BBRv3(20 补丁) + Shortcut-FE(3 补丁 + 本地包) + TCP Brutal"
+  [[ -d "${REPO}/patches/backport-6.12" && -d "${REPO}/patches/hack-6.12" ]] ||
+    die "缺少仓库 patches/ 目录（BBRv3 / Shortcut-FE 内核补丁）；请确认上传的是完整压缩包"
+  cp -f "${REPO}/patches/backport-6.12/"*.patch "${SRC}/target/linux/generic/backport-6.12/" ||
+    die "复制 BBRv3 补丁失败"
+  cp -f "${REPO}/patches/hack-6.12/"*.patch "${SRC}/target/linux/generic/hack-6.12/" ||
+    die "复制 Shortcut-FE 补丁失败"
+  find "${SRC}/target/linux/generic/backport-6.12" "${SRC}/target/linux/generic/hack-6.12" -maxdepth 1 -type f \
+    \( -name '010-bbr3-*.patch' -o -name '601-*.patch' -o -name '952-*.patch' -o -name '953-*.patch' \) \
+    -exec sed -i 's/\r$//' {} + 2>/dev/null || true
+  bbr_n=$(find "${SRC}/target/linux/generic/backport-6.12" -maxdepth 1 -type f -name '010-bbr3-*.patch' | wc -l)
+  [[ "${bbr_n}" -eq 20 ]] || die "BBRv3 补丁数量异常: ${bbr_n}/20（仓库 patches/backport-6.12 不完整）"
+  sfe_n=$(find "${SRC}/target/linux/generic/hack-6.12" -maxdepth 1 -type f \
+    \( -name '601-*.patch' -o -name '952-*.patch' -o -name '953-*.patch' \) | wc -l)
+  [[ "${sfe_n}" -eq 3 ]] || die "Shortcut-FE 补丁数量异常: ${sfe_n}/3（仓库 patches/hack-6.12 不完整）"
+
+  # SFE 需要的两个内核配置（953 补丁新增 CONFIG_SHORTCUT_FE；952/953 使用 NF_CONNTRACK_CHAIN_EVENTS）
+  nconf="${SRC}/target/linux/generic/config-6.12"
+  [[ -f "${nconf}" ]] || die "未找到 target/linux/generic/config-6.12"
+  sed -i -e '/^# CONFIG_SHORTCUT_FE is not set$/d' -e '/^# CONFIG_NF_CONNTRACK_CHAIN_EVENTS is not set$/d' "${nconf}"
+  for s in CONFIG_SHORTCUT_FE=y CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y; do
+    grep -q "^${s}$" "${nconf}" || printf '\n# 第三方内核扩展（Shortcut-FE）\n%s\n' "${s}" >>"${nconf}"
+  done
+  grep -q '^CONFIG_SHORTCUT_FE=y$' "${nconf}" || die "写入 CONFIG_SHORTCUT_FE 失败"
+  grep -q '^CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y$' "${nconf}" || die "写入 CONFIG_NF_CONNTRACK_CHAIN_EVENTS 失败"
+
+  # Shortcut-FE 本地包（子目录 shortcut-fe/ 与 fast-classifier/ 各含 Makefile）
+  rm -rf "${SRC}/package/new/shortcut-fe"
+  git clone --depth 1 -q https://github.com/MinimaxFlora/shortcut-fe.git "${SRC}/package/new/shortcut-fe" ||
+    die "克隆 MinimaxFlora/shortcut-fe 失败"
+  rm -rf "${SRC}/package/new/shortcut-fe/.git"
+  [[ -f "${SRC}/package/new/shortcut-fe/shortcut-fe/Makefile" &&
+     -f "${SRC}/package/new/shortcut-fe/fast-classifier/Makefile" ]] ||
+    die "shortcut-fe 仓库结构异常（缺子包 Makefile）"
+
+  # TCP Brutal 包（仅一个 Makefile，源码由包内 PKG_SOURCE 下载）
+  mkdir -p "${SRC}/package/kernel/tcp-brutal"
+  curl -fsSL --retry 3 --connect-timeout 20 --max-time 60 \
+    "https://raw.githubusercontent.com/sbwml/package_kernel_tcp-brutal/main/Makefile" \
+    -o "${SRC}/package/kernel/tcp-brutal/Makefile" ||
+    die "下载 TCP Brutal 包 Makefile 失败"
+  grep -q 'KernelPackage/tcp-brutal' "${SRC}/package/kernel/tcp-brutal/Makefile" ||
+    die "TCP Brutal Makefile 内容异常"
+  log "第三方内核扩展就绪：BBRv3 ${bbr_n} 补丁 · Shortcut-FE ${sfe_n} 补丁 + 本地包 · TCP Brutal 包"
 fi
 
 # ---------- 3. files/ 覆盖层 + root 密码脚本 ----------
@@ -243,10 +299,18 @@ if grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y$' "${CFG}"; then
 fi
 need_cfg '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y（内核 BTF）'
 need_cfg '^CONFIG_DWARVES=y$' 'CONFIG_DWARVES=y（host pahole，BTF 生成必需）'
+need_cfg '^CONFIG_KERNEL_CGROUPS=y$' 'CONFIG_KERNEL_CGROUPS=y（eBPF cgroup 程序基线）'
+need_cfg '^CONFIG_KERNEL_KPROBES=y$' 'CONFIG_KERNEL_KPROBES=y（kprobe/uprobe 基线）'
+need_cfg '^CONFIG_KERNEL_BPF_EVENTS=y$' 'CONFIG_KERNEL_BPF_EVENTS=y（BPF 挂 kprobe/uprobe/tracepoint 事件）'
 need_cfg '^CONFIG_PACKAGE_kmod-tun=y$' 'CONFIG_PACKAGE_kmod-tun=y（/dev/net/tun）'
-for kp in kmod-nft-tproxy kmod-nft-socket kmod-inet-diag kmod-tcp-bbr kmod-nft-queue kmod-nft-nat; do
+for kp in kmod-nft-tproxy kmod-nft-socket kmod-nft-xfrm kmod-inet-diag kmod-tcp-bbr kmod-nft-queue kmod-nft-nat; do
   need_cfg "^CONFIG_PACKAGE_${kp}=y$" "CONFIG_PACKAGE_${kp}=y（dae / Open-Box 运行依赖）"
 done
+if grep -qx 'kmod-tcp-brutal' "${PKG_FILE}"; then
+  for kp in kmod-tcp-brutal kmod-fast-classifier kmod-shortcut-fe-cm; do
+    need_cfg "^CONFIG_PACKAGE_${kp}=y$" "CONFIG_PACKAGE_${kp}=y（BBRv3/TCP Brutal/Shortcut-FE 第三方内核扩展）"
+  done
+fi
 if grep -qx 'curl' "${PKG_FILE}"; then
   need_cfg '^CONFIG_LIBCURL_OPENSSL=y$' 'CONFIG_LIBCURL_OPENSSL=y（curl 使用 OpenSSL 后端，避免 mbedTLS 的 ssl_read -0x0000）'
   if grep -q '^CONFIG_LIBCURL_MBEDTLS=y$' "${CFG}"; then
@@ -335,7 +399,22 @@ for sym in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_SYSFS; do
   grep -q "^${sym}=y$" "${kcfg}" || die "内核 .config 缺少 ${sym}=y，运行期不会出现 /sys/kernel/btf/vmlinux: ${kcfg}"
 done
 grep -q '^CONFIG_NET_CLS_ACT=y$' "${kcfg}" || die "内核 .config 缺少 CONFIG_NET_CLS_ACT=y（FlowCone TCX/clsact 与 eBPF 调度必需）: ${kcfg}"
-log "内核 .config: CONFIG_DEBUG_INFO_BTF=y、BTF_MODULES=y、BPF=y、BPF_SYSCALL=y、SYSFS=y、NET_CLS_ACT=y（${kcfg}）"
+for sym in CONFIG_BPF_JIT CONFIG_CGROUPS CONFIG_CGROUP_BPF CONFIG_KPROBES CONFIG_BPF_EVENTS CONFIG_NET_CLS_ACT CONFIG_NET_INGRESS CONFIG_NET_EGRESS; do
+  grep -q "^${sym}=y$" "${kcfg}" || die "内核 .config 缺少 ${sym}=y（eBPF 基线：JIT / cgroups / kprobes / BPF events / tc hooks）: ${kcfg}"
+done
+if grep -qx 'kmod-tcp-brutal' "${PKG_FILE}"; then
+  for sym in CONFIG_SHORTCUT_FE CONFIG_NF_CONNTRACK_CHAIN_EVENTS; do
+    grep -q "^${sym}=y$" "${kcfg}" || die "内核 .config 缺少 ${sym}=y（Shortcut-FE 补丁 + config-6.12 追加未生效）: ${kcfg}"
+  done
+  ksrc="$(find build_dir -type f -path '*/net/ipv4/tcp_bbr.c' 2>/dev/null | head -1 || true)"
+  [[ -n "${ksrc}" ]] || die "未找到内核源码 net/ipv4/tcp_bbr.c（无法确认 BBRv3 补丁是否生效）"
+  grep -q 'bbr_lfn' "${ksrc}" || die "tcp_bbr.c 缺少 BBRv3/LFN 标记（BBRv3 补丁未应用？）: ${ksrc}"
+  knet="$(dirname "$(dirname "${ksrc}")")"
+  grep -q 'config SHORTCUT_FE' "${knet}/Kconfig" || die "net/Kconfig 缺少 SHORTCUT_FE 选项（953 补丁未应用？）: ${knet}/Kconfig"
+  grep -q 'SHORTCUT_FE' "${knet}/netfilter/nf_conntrack_ecache.c" || die "nf_conntrack_ecache.c 缺少 SFE 支持（953 补丁未应用？）: ${knet}/netfilter/nf_conntrack_ecache.c"
+  log "第三方内核补丁生效：tcp_bbr.c 含 BBRv3(bbr_lfn)、net/Kconfig 含 SHORTCUT_FE、nf_conntrack_ecache.c 含 SFE 支持"
+fi
+log "内核 .config: CONFIG_DEBUG_INFO_BTF=y、BTF_MODULES=y、BPF=y、BPF_SYSCALL=y、BPF_JIT=y、SYSFS=y、CGROUPS=y、CGROUP_BPF=y、KPROBES=y、BPF_EVENTS=y、NET_CLS_ACT=y、NET_INGRESS/EGRESS=y（${kcfg}）"
 
 vmlinux="$(find build_dir -type f -name vmlinux -size +1M 2>/dev/null | head -1 || true)"
 [[ -n "${vmlinux}" ]] || die "未找到 vmlinux"
@@ -379,6 +458,13 @@ while IFS= read -r ko; do
   if ! btf_has "${ko}"; then btf_bad+=("${ko}"); fi
   if [[ "${btf_checked}" -ge 20 ]]; then break; fi
 done < <(find "${MOD_DIR}" -type f -name '*.ko' 2>/dev/null | sort)
+if grep -qx 'kmod-tcp-brutal' "${PKG_FILE}"; then
+  for ko in brutal.ko fast-classifier.ko shortcut-fe.ko shortcut-fe-cm.ko; do
+    [[ -n "$(find "${MOD_DIR}" -type f -name "${ko}" 2>/dev/null | head -1)" ]] ||
+      die "第三方内核模块未装进固件: ${ko}（TCP Brutal / Shortcut-FE 未编译或未选中）"
+  done
+  log "第三方内核扩展模块已装进固件：brutal.ko、fast-classifier.ko、shortcut-fe.ko、shortcut-fe-cm.ko"
+fi
 [[ "${btf_checked}" -gt 0 ]] || die "未找到任何已安装的内核模块 .ko: ${MOD_DIR}"
 if ((${#btf_bad[@]} > 0)); then
   echo "::warning::抽样 ${btf_checked} 个已安装模块中，有 ${#btf_bad[@]} 个不带 .BTF（tun.ko 已通过，不影响 dae）：" >&2

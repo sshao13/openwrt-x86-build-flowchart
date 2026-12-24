@@ -40,6 +40,16 @@ for sym in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_SYSFS; do
 done
 log "内核 .config: CONFIG_DEBUG_INFO_BTF=y、BTF_MODULES=y、BPF=y、BPF_SYSCALL=y、SYSFS=y（${kcfg}）"
 
+# --- eBPF 事件 / 探针 / cgroup / tc hooks 基线（对照社区 BTF 优化基线）---
+# BPF_JIT：eBPF 程序 JIT 执行；CGROUPS+CGROUP_BPF：cgroup 类 BPF 程序；
+# KPROBES+BPF_EVENTS：BPF 挂 kprobe/uprobe/tracepoint；NET_CLS_ACT+INGRESS/EGRESS：tc/xdp 钩子。
+for sym in CONFIG_BPF_JIT CONFIG_CGROUPS CONFIG_CGROUP_BPF CONFIG_KPROBES CONFIG_BPF_EVENTS \
+           CONFIG_NET_CLS_ACT CONFIG_NET_INGRESS CONFIG_NET_EGRESS; do
+  grep -q "^${sym}=y$" "${kcfg}" ||
+    die "内核 .config 缺少 ${sym}=y（eBPF 基线未满足）: ${kcfg}"
+done
+log "内核 .config: BPF_JIT=y、CGROUPS=y、CGROUP_BPF=y、KPROBES=y、BPF_EVENTS=y、NET_CLS_ACT=y、NET_INGRESS/EGRESS=y"
+
 # 2. vmlinux
 vmlinux="$(find build_dir -type f -name vmlinux -size +1M 2>/dev/null | head -1 || true)"
 [[ -n "${vmlinux}" ]] || die "未找到 vmlinux"

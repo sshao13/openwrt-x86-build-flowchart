@@ -4,7 +4,7 @@
 用法: python3 scripts/render-config.py <packages.txt> > openwrt/.config
       （packages.txt 由 scripts/packages-for.sh <系列> 生成，一行一个包，"包名" 选中、"-包名" 排除）
 
-种子只写"必须显式指定"的项：x86/64 generic、分区大小、内核 BTF、语言开关、包清单；
+种子只写"必须显式指定"的项：x86/64 generic、分区大小、内核 BTF、eBPF 基线（cgroups/kprobes/BPF_EVENTS）、语言开关、包清单；
 其余依赖、默认包、工具链项交给 `make defconfig` 补齐。
 
 关于 luci-i18n-*-zh-cn 语言包（重要，25.12 的机制）：
@@ -79,6 +79,14 @@ def main() -> int:
         "CONFIG_KERNEL_DEBUG_INFO=y",
         "# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set",
         "CONFIG_KERNEL_DEBUG_INFO_BTF=y",
+        "",
+        "# --- eBPF 事件 / 探针 / cgroup 基线（对照社区 BTF 优化基线）---",
+        "# KPROBES：kprobe/uprobe 基础设施；BPF_EVENTS（select KPROBES）：允许 BPF 程序挂",
+        "#   kprobe/uprobe/tracepoint 事件（BPF_MAP_TYPE_PERF_EVENT_ARRAY 等）；",
+        "# CGROUPS：非 SMALL_FLASH 的 x86 默认即 y，这里显式固定，其下 CGROUP_BPF 默认 y。",
+        "CONFIG_KERNEL_CGROUPS=y",
+        "CONFIG_KERNEL_KPROBES=y",
+        "CONFIG_KERNEL_BPF_EVENTS=y",
         "",
         "# --- 构建机磁盘优化：编完一个包即清理它的 build_dir（不影响内核目录）---",
         "CONFIG_AUTOREMOVE=y",

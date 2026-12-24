@@ -3,8 +3,10 @@
 用一条 GitHub Actions 工作流，从 OpenWrt 官方 **源码**（tag `v<版本>`）编译 x86-64 固件并自动发布 Release。
 内核显式开启 **BTF**（`CONFIG_KERNEL_DEBUG_INFO_BTF=y`），编译后静态校验 `.BTF` 段与 `sysfs_btf.o`，
 并尽力用 QEMU 启动刚编出的内核实测运行期 **`/sys/kernel/btf/vmlinux`**（**DaeStudio 只认这个路径**）。
-DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`kmod-tcp-bbr`）；
-同时把 **Open-Box** 安装预检的依赖（`kmod-nft-queue` / `kmod-nft-nat` / `kmod-veth` / `kmod-tun` /
+DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`kmod-tcp-bbr` + `patches/` 下 20 个补丁）、**TCP Brutal** 与 **Shortcut-FE**（支持 UDP 入站，默认不启用）；
+内核 eBPF 基线齐备：`BPF_SYSCALL`/`BPF_JIT`、`CGROUPS`+`CGROUP_BPF`、`KPROBES`+`BPF_EVENTS`、
+`NET_CLS_ACT`+`NET_INGRESS`/`NET_EGRESS`、`XDP_SOCKETS`（对照社区 BTF 优化基线）；
+同时把 **Open-Box** 安装预检的依赖（`kmod-nft-queue` / `kmod-nft-nat` / `kmod-nft-xfrm` / `kmod-veth` / `kmod-tun` /
 `ip-full` / `ca-bundle`）一并编进固件，并把 `curl` 的 SSL 后端从 25.12 默认的 mbedTLS 切换为 **OpenSSL**
 （修复下载 GitHub Release 时 `curl: (56) ssl_read returned: (-0x0000)`）；并集成 **FlowCone**
 （`QiuSimons/FlowCone` 0.2.9-r1，eBPF TCX UDP Full-Cone NAT + `nat6` + LuCI 页面，由 `build.sh` 从源码用 Rust 编译）。
@@ -24,9 +26,10 @@ DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`km
 正确做法：解压后进入文件夹，全选里面的内容再拖到 GitHub「Add file → Upload files」；或在本地用 git 覆盖后提交。
 
 确认是否更新成功（GitHub 网页直接看）：
-- `scripts/build.sh` 顶部版本行应为 `build.sh 版本: 2026-12-24-r9`；
-- `config/25-config-common` 应包含 `kmod-nft-queue`、`kmod-nft-nat`、`flowcone`，且不再有 Docker 项；
-- GitHub Actions 日志开头必须出现 `==> build.sh 版本: 2026-12-24-r9`，否则就是没跑新脚本。
+- `scripts/build.sh` 顶部版本行应为 `build.sh 版本: 2026-12-24-r10`；
+- `config/25-config-common` 应包含 `kmod-nft-queue`、`kmod-nft-nat`、`kmod-nft-xfrm`、`kmod-tcp-brutal`、`kmod-fast-classifier`、`kmod-shortcut-fe-cm`、`flowcone`，且不再有 Docker 项；
+- `patches/backport-6.12/010-bbr3-*.patch` 应有 20 个、`patches/hack-6.12/` 应有 601/952/953 三个 SFE 补丁（**别漏传 `patches/` 目录**）；
+- GitHub Actions 日志开头必须出现 `==> build.sh 版本: 2026-12-24-r10`，否则就是没跑新脚本。
 
 ## 目录结构
 
@@ -42,13 +45,16 @@ openwrt-x86-build/
 │   ├── detect-version.sh              # 探测系列最新稳定版（版本候选取并集 + 校验上游 git tag）
 │   ├── packages-for.sh                # 合并公共 + 架构清单，处理 - 排除
 │   ├── render-config.py               # 包清单 → OpenWrt .config 种子（含 BTF 选项）
-│   ├── assert-config.sh               # defconfig 后校验：目标 / BTF=y / tun 与 eBPF 包 / BBRv3 / 包全部选中
+│   ├── assert-config.sh               # defconfig 后校验：目标 / BTF=y / tun 与 eBPF 包 / BBR / 包全部选中
 │   ├── assert-btf.sh                  # 编译后静态校验：内核 .config / sysfs_btf.o / vmlinux / bzImage / tun.ko / bpffs
 │   ├── assert-runtime-btf.sh          # QEMU 启动产物内核，尽力实测 /sys/kernel/btf/vmlinux（失败仅告警）
 │   ├── btf-init.c                     # 备用运行期探针 C 源码（当前实测脚本改用 busybox + shell /init）
 │   ├── assert-manifest.sh             # 校验包真的进了镜像
 │   ├── release-notes.sh               # 生成 Release 说明
 │   └── build.sh                       # 克隆源码、feeds、编译、校验、打包、发布
+├── patches/                           # 第三方内核补丁（build.sh 在编译前拷进 OpenWrt 源码树）
+│   ├── backport-6.12/                 # BBRv3：010-bbr3-0001..0020（20 个，tcp_bbr 原地升级 v3）
+│   └── hack-6.12/                     # Shortcut-FE：601（udp_get_timeouts）/ 952（多事件注册）/ 953（SFE hooks）
 ├── files/etc/uci-defaults/
 │   ├── 98-ebpf-bpf                    # dae/DaeStudio 环境：bpffs 挂载 + tun 模块自动加载
 │   └── 99-defaults                    # 首次启动配置：主机名 / 时区 / LAN 10.0.0.1 / nginx
@@ -94,11 +100,17 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 
 1. `packages-for.sh <系列>` 合并包清单；
 2. `git clone --depth 1 -b v<版本>` 克隆 `openwrt/openwrt`，`./scripts/feeds update -a && install -a`；
+   - 25.12 清单含 `kmod-tcp-brutal` 时进入「第三方内核扩展」：把仓库 `patches/` 拷进
+     `target/linux/generic/{backport,hack}-6.12/`，向 `target/linux/generic/config-6.12` 追加
+     `CONFIG_SHORTCUT_FE=y` / `CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y`，克隆 `MinimaxFlora/shortcut-fe`
+     到 `package/new/shortcut-fe`，下载 `sbwml/package_kernel_tcp-brutal` 的 Makefile 到
+     `package/kernel/tcp-brutal`；
 3. 写入 `files/` 覆盖层，并用 `openssl passwd -6` 生成只含 SHA-512 哈希的 root 密码脚本；
 4. `render-config.py` 生成 `.config` 种子（x86/64 generic、boot 分区 32 MB、rootfs 2048 MB（2 GB 分区，软件包可用空间约 2 GB）、BTF 三元组、包清单、
    `CONFIG_LIBCURL_OPENSSL=y`），再 `make defconfig`；若 libcurl 后端仍不是 OpenSSL，`build.sh` 会自动改写并重跑 defconfig；
 5. 校验 defconfig 结果（`build.sh` 内联，不依赖仓库脚本版本）：`CONFIG_KERNEL_DEBUG_INFO_BTF=y`、`CONFIG_DWARVES=y`、
-   `CONFIG_KERNEL_DEBUG_INFO_REDUCED` 未启用，**tun / 透明代理 / eBPF / BBRv3 / nft-queue / nft-nat** 相关包全部 `=y`，
+   `CONFIG_KERNEL_DEBUG_INFO_REDUCED` 未启用、`CONFIG_KERNEL_CGROUPS=y` / `CONFIG_KERNEL_KPROBES=y` / `CONFIG_KERNEL_BPF_EVENTS=y`，
+   **tun / 透明代理 / eBPF / BBR / TCP Brutal / Shortcut-FE / nft-queue / nft-nat / nft-xfrm** 相关包全部 `=y`；
    且 `CONFIG_LIBCURL_OPENSSL=y`、未启用 `CONFIG_LIBCURL_MBEDTLS`；
 6. `make download` → `make -j$(nproc)`；
 7. `assert-btf.sh` 静态校验：内核 `.config` 的 `DEBUG_INFO_BTF=y`、`DEBUG_INFO_BTF_MODULES=y`、`BPF=y`、
@@ -130,8 +142,11 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 | `/dev/net/tun` | `kmod-tun`（`CONFIG_TUN=m`）+ `files/.../98-ebpf-bpf` 开机加载 tun 并建节点 |
 | `/sys/fs/bpf`（bpffs） | `CONFIG_BPF_SYSCALL` + `98-ebpf-bpf` 开机挂载并写入 fstab |
 | eBPF 诊断 / dae 运行依赖 | `kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-inet-diag`、`bpftool-full`、`kmod-veth`、`kmod-sched-core` + **`kmod-sched-bpf`**（`cls_bpf`/`act_bpf`，dae/daed 的 apk 硬依赖）、**`kmod-xdp-sockets-diag`**（种子自动写 `CONFIG_KERNEL_XDP_SOCKETS=y`）；`v2ray-geoip` / `v2ray-geosite` 提供 `geoip:` / `geosite:` 数据 |
-| BBRv3 | `kmod-tcp-bbr`（Linux 6.x 的 `tcp_bbr` 即 v3，无独立 bbr3 包），自带 `tcp_congestion_control=bbr` |
-| Open-Box 安装预检 | `kmod-tun`、**`kmod-nft-queue`**（`nft_queue.ko`，自动带 `kmod-nfnetlink-queue` / `kmod-nft-core`）、**`kmod-nft-nat`**（`nft_redir.ko`）、`kmod-veth`、`ip-full`、`ca-bundle`（+`ca-certificates`）；`nft` 命令由默认 `firewall4` → `nftables-json` 提供 |
+| eBPF 内核基线 | 显式 `CONFIG_KERNEL_CGROUPS=y`、`CONFIG_KERNEL_KPROBES=y`、`CONFIG_KERNEL_BPF_EVENTS=y`（`CGROUP_BPF` 默认 y）；另有 `BPF_JIT`、`NET_INGRESS`/`NET_EGRESS`、`NET_CLS_ACT`、`XDP_SOCKETS`（装 `kmod-xdp-sockets-diag` 时自动写）|
+| BBRv3 | `kmod-tcp-bbr` + `patches/backport-6.12/010-bbr3-*.patch`（20 个，含 LFN 容错），模块自带 `tcp_congestion_control=bbr`；`sysctl net.ipv4.tcp_bbr_lfn_loss_thresh_pct` 可验证 |
+| TCP Brutal | 第三方包 `package/kernel/tcp-brutal`（`brutal.ko`，apernet/tcp-brutal v1.0.3），`modprobe brutal` 后可选 `tcp_congestion_control=brutal` |
+| Shortcut-FE（UDP 入站） | 第三方包 `MinimaxFlora/shortcut-fe`（`kmod-shortcut-fe` / `kmod-shortcut-fe-cm` / `kmod-fast-classifier`）+ 3 个内核补丁；与 fw4 flow offloading 二选一，默认不启用，开启命令见上文 |
+| Open-Box 安装预检 | `kmod-tun`、**`kmod-nft-queue`**（`nft_queue.ko`，自动带 `kmod-nfnetlink-queue` / `kmod-nft-core`）、**`kmod-nft-nat`**（`nft_redir.ko`）、**`kmod-nft-xfrm`**（`nft_xfrm.ko`，IPsec/IKEv2 策略匹配）、`kmod-veth`、`ip-full`、`ca-bundle`（+`ca-certificates`）；`nft` 命令由默认 `firewall4` → `nftables-json` 提供 |
 | HTTPS 下载（Open-Box / 脚本） | `curl` 用 **OpenSSL** 后端（`CONFIG_LIBCURL_OPENSSL=y`，关 `CONFIG_LIBCURL_MBEDTLS`）：25.12 默认 mbedTLS 在下载 GitHub Release 时会报 `ssl_read returned: (-0x0000)` |
 | FlowCone（UDP 全锥 NAT） | `packages/` 下本地包 `flowcone`（Rust eBPF/TCX 守护进程）+ `nat6` + `luci-app-flowcone`；依赖 `nftables`、`kmod-sched-core`、`kmod-sched-bpf`、`kmod-nft-nat`，内核 `CONFIG_BPF / BPF_SYSCALL / NET_CLS_ACT / DEBUG_INFO_BTF=y`；开机后 LuCI「网络 → FlowCone」或 `/etc/init.d/flowcone status` |
 
@@ -143,6 +158,34 @@ dd if=/sys/kernel/btf/vmlinux bs=1 count=2 2>/dev/null | od -An -tx1   # 应输�
 种子中的 `CONFIG_KERNEL_*` 会被 OpenWrt 的 `Kernel/Configure` 去掉 `KERNEL_` 前缀写入内核 `.config`
 （见 `include/kernel-defaults.mk`），所以最终是 `CONFIG_DEBUG_INFO_BTF=y`；`tools/dwarves`（pahole）
 由 `CONFIG_DEBUG_INFO_BTF` 的 `select DWARVES` 自动触发编译。
+
+## 第三方内核扩展（BBRv3 / TCP Brutal / Shortcut-FE）
+
+25.12 构建时由 `build.sh` 自动部署（补丁取自 ZeroWrt 维护的 6.12 系列，包取自第三方 OpenWrt 仓库；24.10 不启用）：
+
+| 扩展 | 落点 | 启用 / 验证 |
+| --- | --- | --- |
+| BBRv3 | `patches/backport-6.12/010-bbr3-*.patch`（20 个）原地升级 `net/ipv4/tcp_bbr.c`（含自适应 LFN 容错）；仍编成 `kmod-tcp-bbr`，算法名仍为 `bbr` | 默认即 BBRv3：`sysctl net.ipv4.tcp_congestion_control` 为 `bbr`；`sysctl net.ipv4.tcp_bbr_lfn_loss_thresh_pct` 存在即证明 BBRv3+LFN 已生效 |
+| TCP Brutal | `package/kernel/tcp-brutal`（apernet/tcp-brutal v1.0.3，编出 `brutal.ko`） | `modprobe brutal`；`sysctl net.ipv4.tcp_available_congestion_control` 会出现 `brutal`；按需 `sysctl -w net.ipv4.tcp_congestion_control=brutal`（可随时切回 `bbr`） |
+| Shortcut-FE（支持 UDP 入站） | `patches/hack-6.12/601/952/953-*.patch` + `MinimaxFlora/shortcut-fe`（`kmod-shortcut-fe` / `kmod-shortcut-fe-cm` / `kmod-fast-classifier`）；`config-6.12` 追加 `CONFIG_SHORTCUT_FE=y`、`CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y` | **默认不启用**（与 firewall4 的 Software flow offloading 二选一，避免两条加速路径叠加）；按需在 SSH 开启，见下 |
+
+开启 / 关闭 Shortcut-FE（fast-classifier 方案）：
+
+```bash
+# 先确认 firewall4 的 Software flow offloading 是关的（LuCI: 网络 → 防火墙 → 路由/NAT 转发），再执行：
+uci set firewall.@defaults[0].shortcut_fe='1'
+uci set firewall.@defaults[0].shortcut_fe_module='fast-classifier'
+uci commit firewall
+/etc/init.d/shortcut-fe enable
+/etc/init.d/shortcut-fe start
+lsmod | grep -E 'shortcut_fe|fast_classifier'     # 应看到 shortcut_fe / fast_classifier（及 shortcut_fe_cm）
+# 关闭：
+# uci set firewall.@defaults[0].shortcut_fe='0'; uci commit firewall; /etc/init.d/shortcut-fe stop
+```
+
+> 说明：Shortcut-FE 会在首包后绕开部分 netfilter 路径来加速转发（历史 SFE 方案，对 UDP 入站友好）；
+> 若更看重防火墙规则完整性与长期稳定性，用 firewall4 原生 Software flow offloading（`kmod-nft-offload` 已内置，无需 SFE）。
+> 两者不要同时开。
 
 ## 本地运行
 

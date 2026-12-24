@@ -53,6 +53,8 @@ v2ray-geosite
 # kmod-nft-nat: nft_redir.ko（Open-Box 旁路由重定向 / NAT）
 kmod-nft-queue
 kmod-nft-nat
+# kmod-nft-xfrm: nft_xfrm.ko（nftables xfrm 表达式，IPsec/IKEv2 策略匹配；与 XFRM 基线对齐）
+kmod-nft-xfrm
 
 # --- FlowCone：eBPF TCX UDP Full-Cone NAT（源码包 + LuCI 页面）---
 # 上游 QiuSimons/FlowCone 0.2.9-r1；build.sh 会把 packages/ 下三个本地包拷进 OpenWrt
@@ -128,6 +130,17 @@ f2fs-tools
 ntfs-3g
 smartmontools
 zram-swap
+
+# --- 第三方拥塞控制与转发加速（BBRv3 / TCP Brutal / Shortcut-FE）---
+# kmod-tcp-bbr 的内核 tcp_bbr 已由补丁原地升级为 BBRv3（算法名仍为 bbr）
+kmod-tcp-bbr
+# kmod-tcp-brutal: TCP Brutal 拥塞控制（第三方包 apernet/tcp-brutal v1.0.3，编出 brutal.ko；
+#   用 sysctl -w net.ipv4.tcp_congestion_control=brutal 或按连接设置启用，与 bbr 并存）
+kmod-tcp-brutal
+# kmod-fast-classifier / kmod-shortcut-fe-cm: Shortcut-FE 转发加速（第三方包 + 3 个内核补丁），
+#   支持 UDP 入站；与 firewall4 的 software flow offloading 二选一，默认不启用（开机后 uci 开启，见 README）
+kmod-fast-classifier
+kmod-shortcut-fe-cm
 
 # --- USB 与串口 ---
 kmod-usb-storage

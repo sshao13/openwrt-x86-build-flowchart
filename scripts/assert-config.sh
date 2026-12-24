@@ -44,19 +44,34 @@ if ! grep -q '^CONFIG_DWARVES=y$' "${cfg}"; then
   fail=1
 fi
 
+# --- eBPF 事件 / 探针 / cgroup 基线（对照社区 BTF 优化基线）---
+# KPROBES + BPF_EVENTS：BPF 程序可挂 kprobe/uprobe/tracepoint；
+# CGROUPS 默认 y，显式固定，其下 CGROUP_BPF 默认 y 支持 cgroup 类 BPF 程序。
+need '^CONFIG_KERNEL_CGROUPS=y$' 'CONFIG_KERNEL_CGROUPS=y（eBPF cgroup 程序基线）'
+need '^CONFIG_KERNEL_KPROBES=y$' 'CONFIG_KERNEL_KPROBES=y（kprobe/uprobe 基线）'
+need '^CONFIG_KERNEL_BPF_EVENTS=y$' 'CONFIG_KERNEL_BPF_EVENTS=y（BPF 挂 kprobe/uprobe/tracepoint 事件）'
+
 # --- dae / DaeStudio 运行依赖：TUN 与 eBPF 包必须选中 ---
 # kmod-tun 会把内核 CONFIG_TUN 编成模块，生成 /dev/net/tun；缺它 dae 无法建 tun 设备
 need '^CONFIG_PACKAGE_kmod-tun=y$' 'CONFIG_PACKAGE_kmod-tun=y（dae 的 /dev/net/tun 依赖）'
 for p in kmod-nft-tproxy kmod-nft-socket kmod-inet-diag; do
   need "^CONFIG_PACKAGE_${p}=y$" "CONFIG_PACKAGE_${p}=y（dae 透明代理 / eBPF 依赖）"
 done
-# BBRv3：Linux 6.x 的 tcp_bbr 即 BBRv3，无独立 bbr3 包；确认已选中（模块自带 bbr sysctl）
-need '^CONFIG_PACKAGE_kmod-tcp-bbr=y$' 'CONFIG_PACKAGE_kmod-tcp-bbr=y（BBRv3 拥塞控制）'
+# BBR：Linux 6.x 主线 tcp_bbr 即 BBRv1（v3 需 backport 补丁，官方源无）；确认已选中（模块自带 bbr sysctl）
+need '^CONFIG_PACKAGE_kmod-tcp-bbr=y$' 'CONFIG_PACKAGE_kmod-tcp-bbr=y（BBR 拥塞控制）'
 
-# --- Open-Box 运行依赖（与 dae 共用）：nft queue / nft nat ---
+# --- Open-Box 运行依赖（与 dae 共用）：nft queue / nft nat / nft xfrm ---
 # kmod-nft-queue: nft_queue.ko；缺它 Open-Box 会告警「缺少系统依赖:kmod-nft-queue」
 need '^CONFIG_PACKAGE_kmod-nft-queue=y$' 'CONFIG_PACKAGE_kmod-nft-queue=y（Open-Box 首包预判 / nft_queue）'
 need '^CONFIG_PACKAGE_kmod-nft-nat=y$' 'CONFIG_PACKAGE_kmod-nft-nat=y（Open-Box NAT / nft_redir）'
+need '^CONFIG_PACKAGE_kmod-nft-xfrm=y$' 'CONFIG_PACKAGE_kmod-nft-xfrm=y（nft_xfrm：IPsec/XFRM 策略匹配）'
+
+# --- 第三方内核扩展（25.12 清单含 kmod-tcp-brutal 时）：BBRv3 随 kmod-tcp-bbr；TCP Brutal / Shortcut-FE ---
+if grep -qx 'kmod-tcp-brutal' "${list}"; then
+  for p in kmod-tcp-brutal kmod-fast-classifier kmod-shortcut-fe-cm; do
+    need "^CONFIG_PACKAGE_${p}=y$" "CONFIG_PACKAGE_${p}=y（BBRv3/TCP Brutal/Shortcut-FE 内核扩展）"
+  done
+fi
 
 # --- curl 必须用 OpenSSL 后端 ---
 # 25.12 默认 mbedTLS，下载 GitHub Release 会报 curl: (56) ssl_read returned: (-0x0000)

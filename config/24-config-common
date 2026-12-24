@@ -33,6 +33,8 @@ kmod-inet-diag
 kmod-nft-tproxy
 kmod-nft-socket
 kmod-nft-offload
+# kmod-nft-xfrm: nft_xfrm.ko（nftables xfrm 表达式，IPsec/IKEv2 策略匹配；与 XFRM 基线对齐）
+kmod-nft-xfrm
 bpftool-full
 
 # --- 常用服务 ---
