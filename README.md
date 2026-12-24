@@ -26,10 +26,10 @@ DaeStudio 所需的 **TUN / bpffs / eBPF** 依赖齐全，并带 **BBRv3**（`km
 正确做法：解压后进入文件夹，全选里面的内容再拖到 GitHub「Add file → Upload files」；或在本地用 git 覆盖后提交。
 
 确认是否更新成功（GitHub 网页直接看）：
-- `scripts/build.sh` 顶部版本行应为 `build.sh 版本: 2026-12-24-r13`；
+- `scripts/build.sh` 顶部版本行应为 `build.sh 版本: 2026-12-24-r14`；
 - `config/` 下只有 `25-config-common`、`25-config-x86_64`（**24.10 已移除**），清单包含 `kmod-nft-queue`、`kmod-nft-nat`、`kmod-nft-xfrm`、`kmod-tcp-brutal`、`kmod-fast-classifier`、`kmod-shortcut-fe-cm`、`flowcone`，且不再有 Docker 项；
 - `patches/backport-6.12/010-bbr3-*.patch` 应有 20 个、`patches/hack-6.12/` 应有 601/952/953 三个 SFE 补丁（**别漏传 `patches/` 目录**）；
-- GitHub Actions 日志开头必须出现 `==> build.sh 版本: 2026-12-24-r13`，否则就是没跑新脚本。
+- GitHub Actions 日志开头必须出现 `==> build.sh 版本: 2026-12-24-r14`，否则就是没跑新脚本。
 
 ## 目录结构
 

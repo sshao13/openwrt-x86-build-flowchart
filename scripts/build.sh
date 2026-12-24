@@ -31,7 +31,7 @@ cd "${REPO}"
 mkdir -p "${WORK}"
 
 # 版本标记：用于确认 runner 上实际跑的是哪一版 build.sh（排查"改了没生效"时最有用）
-log "build.sh 版本: 2026-12-24-r13 · 仅维护 OpenWrt 25.12（移除 24.10 配置与分支） + boot 32 MB + rootfs 2048 MB(2 GB) + 移除 attendedsysupgrade 提示 + 内核 cgroups/kprobes/BPF events 基线 + kmod-nft-xfrm + BBRv3(20 补丁·适配 6.12.122)+TCP Brutal+Shortcut-FE(UDP 入站·适配 6.12.122·修正 953 hunk 计数)+ FlowCone(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖 + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联 + 失败详细定位"
+log "build.sh 版本: 2026-12-24-r14 · 仅维护 OpenWrt 25.12（移除 24.10 配置与分支） + boot 32 MB + rootfs 2048 MB(2 GB) + 移除 attendedsysupgrade 提示 + 内核 cgroups/kprobes/BPF events 基线 + kmod-nft-xfrm + BBRv3(20 补丁·适配 6.12.122)+TCP Brutal+Shortcut-FE(UDP 入站·适配 6.12.122·修正 953 hunk 计数)+ FlowCone(Rust)+CRLF归一化 + libcurl OpenSSL 自愈 + Open-Box 依赖 + LuCI 语言开关自愈 + 配置校验内联 + 静态 BTF 校验内联 + 失败详细定位(kernel-headers/target/linux 自动 V=s 复跑)"
 
 # ---------- 1. 包清单 ----------
 PKG_FILE="${WORK}/packages.txt"
@@ -375,13 +375,22 @@ BUILD_LOG="${WORK}/build.log"
 if ! make -j"$(nproc)" 2>&1 | tee "${BUILD_LOG}"; then
   echo "" >&2
   echo "::error::源码编译失败，错误行摘录：" >&2
-  grep -nE "Hunk #[0-9]+ (FAILED|IGNORED)|Patch failed|\.rej|Reversed \(or previously applied\)|error:|Error [0-9]|ERROR:|No rule to make|fatal error" "${BUILD_LOG}" | tail -40 >&2 || true
-  # 静默编译（非 V=s）不打印打补丁细节，上面只能看到 "toolchain/kernel-headers failed to build"
-  # 这里只复跑该子目标并用 V=s 打印详细日志（命中缓存，通常几十秒），直接暴露是哪个补丁/哪个 hunk 失败
+  grep -nE "Hunk #[0-9]+ (FAILED|IGNORED)|Patch failed|\.rej|Reversed \(or previously applied\)|error:|Error [0-9]|ERROR:|No rule to make|fatal error|undefined reference" "${BUILD_LOG}" | tail -40 >&2 || true
+  # 静默编译（非 V=s）不打印打补丁/编译细节，上面往往只能看到 "xxx failed to build"
+  # 命中下面两类时自动复跑对应子目标并打开 V=s，把具体补丁/编译错误打印出来
   if grep -q "toolchain/kernel-headers failed to build" "${BUILD_LOG}"; then
     echo "" >&2
     echo "::error::toolchain/kernel-headers 失败，复跑 V=s 定位具体补丁（tail -100）：" >&2
     timeout 300 make V=s toolchain/kernel-headers/compile 2>&1 | tail -100 >&2 || true
+  fi
+  if grep -q "target/linux failed to build" "${BUILD_LOG}"; then
+    VLOG="${WORK}/target-linux-verbose.log"
+    echo "" >&2
+    echo "::error::target/linux 失败，复跑 V=s 定位具体错误（已编完的目标文件会复用，约 1–5 分钟）：" >&2
+    timeout 900 make V=s -j"$(nproc)" target/linux/compile > "${VLOG}" 2>&1 || true
+    grep -nE "error:|Error [0-9]|ERROR:|undefined reference|No rule to make|modpost|Hunk #[0-9]+ FAILED|Patch failed|BTF:" "${VLOG}" | tail -60 >&2 || true
+    echo "---- target/linux V=s 日志末尾（tail -60）----" >&2
+    tail -n 60 "${VLOG}" >&2 || true
   fi
   echo "    完整日志见上方日志区" >&2
   exit 1
