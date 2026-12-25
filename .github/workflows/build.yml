@@ -1,1 +1,101 @@
+name: Build x86-64 firmware (BTF)
 
+# 定时检查新版本；也可以手动触发（手动触发总会重建并覆盖旧 Release）
+# 仅构建 OpenWrt 25.12（x86-64 / 内核 6.12）；24.10 已移除
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *" # UTC 03:00 = 北京时间 11:00
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-x86-64-btf
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350 # 源码编译含工具链，较慢；GitHub 单个 job 上限 6 小时
+    env:
+      SERIES: "25.12"
+      ROOT_PASSWORD: ${{ vars.ROOT_PASSWORD || 'password' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h / | tail -1
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            python3-yaml rsync unzip zlib1g-dev file wget zstd \
+            qemu-system-x86 busybox-static
+
+      - name: Prepare Rust toolchain for FlowCone
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          fi
+          if command -v rustup >/dev/null 2>&1; then
+            rustup update stable
+            rustup target add x86_64-unknown-linux-musl
+          fi
+          cargo --version
+
+      - name: Detect latest OpenWrt version
+        id: ver
+        run: |
+          set -euo pipefail
+          version="$(bash scripts/detect-version.sh "${SERIES}")"
+          [[ "${version}" == "${SERIES}."* ]] || {
+            echo "::error::探测到的版本 '${version}' 与系列 ${SERIES} 不匹配" >&2
+            exit 1
+          }
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+          echo "Latest OpenWrt ${SERIES}.x: ${version}"
+
+      - name: Check existing release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${{ steps.ver.outputs.version }}"
+          if [[ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]] &&
+            gh release view "${tag}" >/dev/null 2>&1; then
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            echo "Release ${tag} 已存在，跳过本次构建（手动触发可强制重建）"
+          else
+            echo "skip=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache OpenWrt downloads
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/openwrt-dl
+          key: openwrt-dl-${{ env.SERIES }}-${{ steps.ver.outputs.version }}-${{ github.run_id }}
+          restore-keys: |
+            openwrt-dl-${{ env.SERIES }}-${{ steps.ver.outputs.version }}-
+            openwrt-dl-${{ env.SERIES }}-
+
+      - name: Build and release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/build.sh "${{ steps.ver.outputs.version }}"
